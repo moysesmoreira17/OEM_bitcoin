@@ -236,7 +236,7 @@ def tela_monitoramento(ctx: Contexto) -> None:
     st.caption(f"Coeficientes em vigor (estimados só com semanas anteriores): {modelo.descrever_coeficientes(u)}")
 
     st.plotly_chart(
-        _grafico_valor(df, tk, f"Janela de {ctx.meses} meses", log=ctx.meses > 48, com_zscore=True, p=p), width="stretch"
+        _grafico_valor(df, tk, f"Janela de {ctx.meses} meses (escala log)", log=True, com_zscore=True, p=p), width="stretch"
     )
 
     st.markdown(f"#### 🔗 Correlação dos retornos com o preço do {tk}, por horizonte ({ctx.meses} meses)")
