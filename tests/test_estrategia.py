@@ -83,7 +83,8 @@ def test_simulacao_converge_para_o_alvo():
     precos = np.full(200, 100.0)
     res = _simular(precos, precos, aporte=0.0, capital=10000.0)
     exposicao = res.valor_cripto / res.patrimonio
-    assert exposicao[0] == pytest.approx(P.velocidade * 0.5)
+    assert exposicao[0] == 0.0  # a ordem do primeiro dia só é executada no dia seguinte
+    assert exposicao[1] == pytest.approx(P.velocidade * 0.5)
     # Para quando a ordem do dia ficaria abaixo da ordem mínima.
     folga = P.ordem_minima / (P.velocidade * 10000.0)
     assert 0.5 - folga - 1e-3 <= exposicao[-1] <= 0.5
@@ -133,3 +134,18 @@ def test_correlacao_semanal_de_retornos():
     assert np.isnan(metricas.correlacao_retornos_semanais(df, "A", "X"))
     assert metricas.correlacao_retornos(df, "A", "A2", 13) == pytest.approx(1.0)
     assert abs(metricas.correlacao_retornos(df, "A", "B", 4)) < 0.6
+
+
+def test_ordem_executa_no_fechamento_seguinte():
+    # Preço salta no dia 2: a compra decidida no dia 1 (a 100) é executada a 200.
+    precos = np.array([100.0, 100.0, 200.0, 200.0])
+    justos = precos * 3  # bem abaixo do valor justo: a regra quer comprar
+    datas = pd.date_range("2024-01-10", periods=4)
+    zeros = np.zeros(4)
+    from dataclasses import replace
+    p = replace(P, velocidade=1.0, media_tendencia=0, sensibilidade=0.0)
+    res = estrategia.simular_estrategia(precos, justos, zeros, zeros, np.full(4, np.nan), estrategia.chaves_mes(datas),
+                                        p, 10000.0, 0.0, 0.0, 0.0)
+    assert res.valor_cripto[0] == 0.0
+    comprado_dia1 = res.valor_cripto[1] / 100.0  # quantidade comprada a 100 (decidida no dia 0)
+    assert comprado_dia1 > 0

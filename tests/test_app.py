@@ -7,7 +7,7 @@ from streamlit.testing.v1 import AppTest
 from oem import carregamento, dados
 from tests.conftest import RAIZ, series_sinteticas
 
-ABAS = ["Monitoramento Live", "🧪 Backtest Histórico", "🔥 Otimizador Walk-Forward", "🧠 IA Auto-Tuning (MLP Neural)"]
+ABAS = ["Monitoramento Live", "🧪 Backtest Histórico", "🔥 Otimizador Walk-Forward"]
 
 
 @pytest.fixture
@@ -95,15 +95,6 @@ def test_otimizador_aplica_parametros(fontes_simuladas):
     assert any("Treino do otimizador" in i.value or "dentro da amostra" in i.value for i in at.info)
 
 
-def test_previsao_neural(fontes_simuladas):
-    at = _app().run()
-    at.sidebar.radio[0].set_value("🧠 IA Auto-Tuning (MLP Neural)").run()
-    [b for b in at.button if "Projeção Neural" in b.label][0].click().run()
-    assert not at.exception
-    assert any("Escolhido na validação" in s.value for s in at.success)
-    assert [m.label for m in at.metric][:1] == ["Acerto de direção (teste)"]
-
-
 def test_fonte_que_falhou_espera_antes_de_tentar_de_novo(fontes_simuladas, monkeypatch):
     chamadas = []
     original = dados.buscar_fonte
@@ -162,3 +153,6 @@ def test_peso_do_on_chain_e_janela_longa(fontes_simuladas):
     assert not at.exception and not at.error
     assert any("Componentes do valor justo" in m.value for m in at.markdown)
     assert any("Radar de fatores" in m.value for m in at.markdown)
+    rotulos = [m.label for m in at.metric]
+    for par in ("BTC vs OEM", "BTC vs Nasdaq", "BTC vs 1/DXY", "BTC vs Yuan"):
+        assert par in rotulos

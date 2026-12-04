@@ -9,7 +9,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
 
-from oem import carregamento, estrategia, metricas, modelo, otimizador, previsao
+from oem import carregamento, estrategia, metricas, modelo, otimizador
 from oem.config import ParametrosAtivo
 from oem.estrategia import Parametros
 
@@ -168,6 +168,32 @@ def _grafico_valor(df: pd.DataFrame, tk: str, titulo: str, log: bool, com_zscore
     return fig
 
 
+def _grafico_mercado(df: pd.DataFrame, tk: str):
+    """Preço contra Nasdaq, força do dólar e câmbio (o gráfico de correlações do painel original)."""
+    fig = make_subplots(
+        rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.06, row_heights=[0.5, 0.25, 0.25],
+        specs=[[{"secondary_y": True}], [{"secondary_y": True}], [{"secondary_y": True}]],
+    )
+    fig.add_trace(go.Scatter(x=df.index, y=df["OEM"], name="Valor Justo (R$)", line=dict(color="#F7931A", width=3)), row=1, col=1, secondary_y=False)
+    fig.add_trace(go.Scatter(x=df.index, y=df["Mercado"], name=f"Mercado {tk}", line=dict(color="white", width=1.5, dash="dash")), row=1, col=1, secondary_y=False)
+    if "NDX" in df:
+        fig.add_trace(go.Scatter(x=df.index, y=df["NDX"], name="Nasdaq 100", line=dict(color="#00FFFF", width=2)), row=1, col=1, secondary_y=True)
+    if "1_DXY" in df:
+        fig.add_trace(go.Scatter(x=df.index, y=df["1_DXY"], name="1/DXY (Liquidez)", line=dict(color="#00BFFF", width=1.5)), row=2, col=1, secondary_y=False)
+    fig.add_trace(go.Scatter(x=df.index, y=df["Mercado"], name=f"Preço {tk} (R$)", line=dict(color="white", width=1, dash="dot"), opacity=0.5, showlegend=False), row=2, col=1, secondary_y=True)
+    fig.add_trace(go.Scatter(x=df.index, y=df["BRL"], name="USD/BRL", line=dict(color="#00FF00", width=2)), row=3, col=1, secondary_y=False)
+    fig.add_trace(go.Scatter(x=df.index, y=df["Mercado"], name=f"Preço {tk} (R$)", line=dict(color="white", width=1, dash="dot"), opacity=0.5), row=3, col=1, secondary_y=True)
+    fig.update_layout(template="plotly_dark", height=700, margin=dict(l=0, r=0, t=40, b=0), hovermode="x unified",
+                      title="Preço, valor justo e fatores macro")
+    fig.update_yaxes(title_text=f"Preço {tk}", row=1, col=1, secondary_y=False)
+    fig.update_yaxes(title_text="Nasdaq 100", row=1, col=1, secondary_y=True, showgrid=False)
+    fig.update_yaxes(title_text="1/DXY", row=2, col=1, secondary_y=False)
+    fig.update_yaxes(title_text=f"{tk} (R$)", row=2, col=1, secondary_y=True, showgrid=False)
+    fig.update_yaxes(title_text="Câmbio (R$)", row=3, col=1, secondary_y=False)
+    fig.update_yaxes(title_text=f"{tk} (R$)", row=3, col=1, secondary_y=True, showgrid=False)
+    return fig
+
+
 def tela_monitoramento(ctx: Contexto) -> None:
     ativo, tk, p = ctx.ativo, ctx.ativo.ticker, ctx.params
     df = ctx.df.copy()
@@ -234,10 +260,18 @@ def tela_monitoramento(ctx: Contexto) -> None:
     else:
         k4.metric("Filtro de tendência", "desligado")
     st.caption(f"Coeficientes em vigor (estimados só com semanas anteriores): {modelo.descrever_coeficientes(u)}")
+    st.markdown("---")
+
+    st.markdown(f"#### 🔗 Correlação de retornos semanais ({ctx.meses} meses)")
+    pares = [(f"{tk} vs OEM", "OEM"), (f"{tk} vs Nasdaq", "NDX"), (f"{tk} vs 1/DXY", "1_DXY"), (f"{tk} vs Yuan", "CNY_USD")]
+    for coluna_st, (rotulo, coluna) in zip(st.columns(len(pares)), pares):
+        coluna_st.metric(rotulo, _num(metricas.correlacao_retornos_semanais(df, "Mercado", coluna)))
+    st.caption("Correlação entre as variações semanais, não entre os níveis de preço (níveis com tendência sempre parecem correlacionados).")
 
     st.plotly_chart(
         _grafico_valor(df, tk, f"Janela de {ctx.meses} meses (escala log)", log=True, com_zscore=True, p=p), width="stretch"
     )
+    st.plotly_chart(_grafico_mercado(df, tk), width="stretch")
 
     st.markdown(f"#### 🔗 Correlação dos retornos com o preço do {tk}, por horizonte ({ctx.meses} meses)")
     st.dataframe(_tabela_correlacoes(df, tk), width="stretch")
@@ -422,71 +456,3 @@ def tela_otimizador(ctx: Contexto) -> None:
     with c3:
         _heatmap(res.grade, "Velocidade (%/dia)", "Agressividade", "Ritmo vs Peso do Valor Justo", "Magma",
                  _rotulo_pct, lambda c: f"Agress. {c}")
-
-
-# ==========================================
-# ABA 4: PROJEÇÃO NEURAL (MLP)
-# ==========================================
-def tela_previsao(ctx: Contexto) -> None:
-    tk = ctx.ativo.ticker
-    st.title(f"🧠 Projeção Neural com Auto-Tuning ({tk})")
-    st.markdown(
-        "Rede neural (MLP) que prevê o **retorno** dos próximos dias. A escolha de memória e horizonte é feita "
-        f"num período de **validação** ({previsao.DIAS_VALIDACAO} dias); o resultado reportado vem de um período de "
-        f"**teste** posterior ({previsao.DIAS_TESTE} dias) que não influenciou a escolha. Em cada dia, o modelo só usa "
-        "o que já se sabia naquele dia, e tudo é comparado com referências ingênuas."
-    )
-
-    if st.button("🚀 Iniciar Otimização e Projeção Neural", width="stretch"):
-        with st.spinner(f"Treinando e avaliando a rede para {tk}. Isso pode levar até um minuto..."):
-            try:
-                resultado = previsao.projetar(ctx.df)
-            except ValueError as erro:
-                st.warning(str(erro))
-                return
-        st.session_state.resultado_previsao = (tk, ctx.meses, resultado)
-
-    salvo = st.session_state.get("resultado_previsao")
-    if not salvo or salvo[0] != tk or salvo[1] != ctx.meses:
-        return
-    res: previsao.ResultadoPrevisao = salvo[2]
-    t = res.teste
-
-    st.success(f"🎯 Escolhido na validação: memória de **{res.memoria} dias** e horizonte de **{res.horizonte} dias**.")
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Acerto de direção (teste)", _pct(t.acerto_modelo), f"referência: {_pct(t.acerto_referencia)}", delta_color="off")
-    c2.metric("Erro vs \"preço não muda\"", _num(t.razao_rmse), "< 1 = melhor que o ingênuo", delta_color="off")
-    c3.metric("Previsões avaliadas", f"{t.n}")
-
-    if not (t.acerto_modelo > t.acerto_referencia and t.razao_rmse < 1):
-        st.warning(
-            "No período de teste o modelo **não superou** as referências ingênuas. "
-            "Trate a projeção abaixo como ilustração, não como sinal."
-        )
-    else:
-        st.info(
-            f"O modelo superou as referências no teste, mas com {t.n} previsões que se sobrepõem "
-            f"(horizonte de {res.horizonte} dias) a evidência ainda é fraca."
-        )
-
-    historico = ctx.df["Mercado"].iloc[-90:]
-    fig = go.Figure()
-    fig.add_trace(go.Scatter(x=historico.index, y=historico.values, name="Histórico Real", line=dict(color="white", width=2)))
-    fig.add_trace(go.Scatter(
-        x=[res.data_base, res.data_alvo, res.data_alvo, res.data_base],
-        y=[res.preco_base, res.preco_superior, res.preco_inferior, res.preco_base],
-        fill="toself", fillcolor="rgba(0, 250, 154, 0.15)", line=dict(width=0), name="Faixa de erro (95%, teste)", hoverinfo="skip",
-    ))
-    fig.add_trace(go.Scatter(
-        x=[res.data_base, res.data_alvo], y=[res.preco_base, res.preco_previsto],
-        name=f"Projeção ({res.horizonte}d)", line=dict(color="#00FA9A", width=3, dash="dash"),
-    ))
-    fig.update_layout(template="plotly_dark", title=f"Projeção para {res.data_alvo:%d/%m/%Y}: R$ {res.preco_previsto:,.0f}", hovermode="x unified", height=500)
-    st.plotly_chart(fig, width="stretch")
-
-    with st.expander("Resultados de todas as combinações na validação"):
-        tabela = res.candidatos.copy()
-        for coluna in ("Acerto direção (validação)", "Acerto referência"):
-            tabela[coluna] = tabela[coluna].map(_pct)
-        tabela["RMSE / ingênuo"] = tabela["RMSE / ingênuo"].map(_num)
-        st.dataframe(tabela, width="stretch")

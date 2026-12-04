@@ -82,7 +82,6 @@ ABAS = {
     "Monitoramento Live": telas.tela_monitoramento,
     "🧪 Backtest Histórico": telas.tela_backtest,
     "🔥 Otimizador Walk-Forward": telas.tela_otimizador,
-    "🧠 IA Auto-Tuning (MLP Neural)": telas.tela_previsao,
 }
 aba_selecionada = st.sidebar.radio("Modo", list(ABAS))
 meses = st.sidebar.slider(

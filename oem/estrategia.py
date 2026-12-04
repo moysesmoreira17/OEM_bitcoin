@@ -162,7 +162,10 @@ def simular_estrategia(
     taxa: float,
 ) -> ResultadoSimulacao:
     """`momentum` e `medias` vêm calculados sobre a série inteira (só olham o passado),
-    para que um trecho simulado use o mesmo histórico que teria ao vivo."""
+    para que um trecho simulado use o mesmo histórico que teria ao vivo.
+
+    A decisão de um dia usa o fechamento daquele dia; a ordem é executada no
+    fechamento do dia seguinte (não dá para decidir e operar no mesmo fechamento)."""
     precos = np.asarray(precos, dtype=float).tolist()
     justos = np.asarray(valores_justos, dtype=float).tolist()
     zs = np.asarray(z_scores, dtype=float).tolist()
@@ -176,6 +179,7 @@ def simular_estrategia(
     mes_anterior = meses[0]
     patrimonio, fluxos, hist_caixa, hist_cripto = [0.0] * n, [0.0] * n, [0.0] * n, [0.0] * n
 
+    pendente: Decisao | None = None
     for i in range(n):
         preco = precos[i]
         if meses[i] != mes_anterior:
@@ -184,15 +188,16 @@ def simular_estrategia(
             fluxos[i] = aporte_mensal
             mes_anterior = meses[i]
 
-        decisao = decidir_acao(justos[i], preco, meds[i], moms[i], zs[i], caixa, cripto, p)
-        if decisao.frac_venda > 0:
-            quantidade = cripto * decisao.frac_venda
+        # Executa hoje a ordem decidida ontem.
+        if pendente is not None and pendente.frac_venda > 0:
+            quantidade = cripto * pendente.frac_venda
             caixa += quantidade * preco * (1 - taxa)
             cripto -= quantidade
-        elif decisao.frac_compra > 0:
-            valor = caixa * decisao.frac_compra
+        elif pendente is not None and pendente.frac_compra > 0:
+            valor = caixa * pendente.frac_compra
             cripto += valor * (1 - taxa) / preco
             caixa -= valor
+        pendente = decidir_acao(justos[i], preco, meds[i], moms[i], zs[i], caixa, cripto, p)
 
         hist_caixa[i] = caixa
         hist_cripto[i] = cripto * preco

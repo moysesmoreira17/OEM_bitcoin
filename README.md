@@ -52,8 +52,7 @@ Opções: `--ativo BTC|ETH`, `--semanal` (só sextas-feiras), `--peso-onchain 0-
 | `oem/estrategia.py` | **Regra de decisão única** + simulação do backtest |
 | `oem/metricas.py` | Retorno TWR, Sharpe, Sortino, drawdown, correlações |
 | `oem/otimizador.py` | Otimização walk-forward (treino × teste) |
-| `oem/previsao.py` | Projeção com rede neural avaliada sem olhar o futuro |
-| `oem/telas.py` | As quatro abas do painel |
+| `oem/telas.py` | As três abas do painel (monitoramento, backtest, otimizador) |
 | `motor_oem.py` | Versão de linha de comando |
 | `tests/` | Testes automatizados (`pytest`) |
 
@@ -120,8 +119,9 @@ venda, com o momentum *acelerando* compras em queda), que no backtest de 08/2019
 
 ## Correlação com o preço
 
-O painel mostra a correlação dos retornos do preço com o valor justo e com cada
-componente em 1 semana, 1 mês, 3 meses, 1 ano, 2 anos e 4 anos. Correlação semanal perto
+O painel mostra a correlação semanal do preço com o valor justo, o Nasdaq, o dólar
+(1/DXY) e o yuan, e a correlação dos retornos com o valor justo e com cada componente em
+1 semana, 1 mês, 3 meses, 1 ano, 2 anos e 4 anos. Correlação semanal perto
 de 1 só viria de um valor justo que copiasse o preço; aí o desconto deixaria de dizer
 alguma coisa. O peso do on-chain controla essa troca.
 
@@ -142,9 +142,10 @@ alguma coisa. O peso do on-chain controla essa troca.
   desvios-padrão (em log, uma alta de 50% pesa o mesmo em qualquer nível de preço). Não é
   o MVRV on-chain.
 - **Correlações** são calculadas sobre retornos semanais, não sobre níveis de preço.
-- **Rede neural.** Prevê o retorno (não o preço), é re-treinada ao longo do tempo,
-  escolhe memória/horizonte num período de validação e reporta o resultado num
-  período de teste posterior, sempre comparando com referências ingênuas.
+- **Backtest sem operar no mesmo fechamento.** A ordem decidida com o fechamento de um
+  dia é executada no fechamento do dia seguinte.
+- **Sem rede neural.** A aba de projeção (MLP) saiu: com os dados reais de 2022 a 2026,
+  o erro dela foi 10% a 26% maior do que supor que o preço não muda.
 
 ## Testes
 
