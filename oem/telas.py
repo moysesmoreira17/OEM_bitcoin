@@ -134,7 +134,7 @@ def tela_monitoramento(ctx: Contexto) -> None:
         st.markdown(f"<h4 style='text-align: center; color: {cor}; margin-bottom: 0px;'>{status}</h4>", unsafe_allow_html=True)
         st.markdown(f"<p style='text-align: center; font-size: 14px;'><b>Ação:</b> {recomendacao}</p>", unsafe_allow_html=True)
 
-    st.caption(f"Coeficientes em vigor (estimados só com semanas anteriores): {modelo.descrever_coeficientes(u)}.")
+    st.caption(f"Coeficientes em vigor (estimados só com semanas anteriores): {modelo.descrever_coeficientes(u)}")
     st.markdown("---")
 
     st.markdown(f"#### 🔗 Correlação de retornos semanais ({ctx.meses} meses)")
