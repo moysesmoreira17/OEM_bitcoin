@@ -15,7 +15,7 @@ import pandas as pd
 import streamlit as st
 from dateutil.relativedelta import relativedelta
 
-from oem import config, dados
+from oem import config, dados, modelo
 from oem.config import ParametrosAtivo
 
 ESPERA_APOS_FALHA_S = 120
@@ -61,6 +61,12 @@ def inicio_busca(hoje: pd.Timestamp | None = None) -> str:
 
 def carregar_base(ativo: ParametrosAtivo, api_key_fred: str | None):
     return dados.carregar_base(ativo, inicio_busca(), api_key_fred, buscar=_buscar_fonte)
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=8)
+def calcular_oem(base: pd.DataFrame, nome_ativo: str) -> pd.DataFrame:
+    """Modelo estimado em cache: só refaz a estimação quando os dados mudam."""
+    return modelo.calcular_oem(base, config.ATIVOS[nome_ativo])
 
 
 @st.cache_data(ttl=60, show_spinner=False)

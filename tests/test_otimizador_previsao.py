@@ -13,7 +13,7 @@ CARTEIRA = otimizador.Carteira(5000.0, 0.0, 1000.0, 0.001)
 
 @pytest.fixture
 def df(base):
-    return modelo.calcular_oem(base, BTC, calibrar_alpha=False).iloc[400:]
+    return modelo.recortar_janela(modelo.calcular_oem(base, BTC), base.index[0])
 
 
 def test_otimizador_nao_usa_o_periodo_de_teste(df):

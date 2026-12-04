@@ -5,8 +5,10 @@ __pycache__/
 venv/
 .pytest_cache/
 
-# Segredos do Streamlit (nunca versionar)
-.streamlit/secrets.toml
+# Segredos do Streamlit (nunca versionar), em qualquer pasta
+secrets.toml
+**/secrets.toml
+.env
 
 # Saídas geradas pelo motor_oem.py
 Historico_OEM*.xlsx

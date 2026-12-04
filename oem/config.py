@@ -4,11 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
-DATA_HALVING_BTC = datetime(2024, 4, 19)
-DATA_PICO_EXCHANGES = datetime(2020, 3, 12)  # Início do dreno de liquidez das exchanges
-
 # Quanto histórico buscar, no máximo. A busca é sempre feita a partir da mesma data
-# (e não a partir do slider de meses) para que o Z-Score e a calibração do ALPHA
+# (e não a partir do slider de meses) para que o Z-Score e a estimação do modelo
 # não mudem quando você muda a janela exibida.
 MESES_MAXIMOS = 120
 DIAS_AQUECIMENTO = 400  # dados extras antes da janela (média móvel de 365 dias etc.)
@@ -21,19 +18,27 @@ DEFASAGEM_JURO_DIAS = 1
 # semana pode levar de ~2 a ~7 semanas para aparecer. Usamos o pior caso.
 DEFASAGEM_M2_DIAS = 49
 
+# Estimação do modelo: semanas de histórico antes da primeira estimativa.
+MIN_SEMANAS_ESTIMACAO = 104
+
 
 @dataclass(frozen=True)
 class ParametrosAtivo:
+    """Os coeficientes do modelo não ficam aqui: são estimados com os dados.
+    Aqui ficam só a estrutura e os limites aceitáveis de cada coeficiente."""
+
     nome: str
     ticker: str
     simbolo_binance: str
-    data_genesis: datetime
-    alpha_fixo: float | None  # None => ALPHA sempre calibrado com dados passados
-    beta: float  # amplitude do ciclo de halving
-    delta: float  # amortecedor de juros negativos
-    usa_dificuldade: bool  # multiplica pela dificuldade de mineração do Bitcoin
-    usa_ciclo_halving: bool  # aplica o ciclo de 4 anos do halving do Bitcoin
-    taxa_escassez: float = 0.02  # prêmio de escassez por ano desde 2020
+    data_genesis: datetime  # início da curva de adoção (lei de potência no tempo)
+    # Inclui a dificuldade de mineração como regressor. Desligado por padrão: a
+    # dificuldade segue o próprio preço (mineradores ligam máquinas quando dá lucro)
+    # e cresce com a eficiência dos ASICs, então ela torna o valor justo circular.
+    usa_dificuldade: bool = False
+    # Limites dos coeficientes (o estimador não sai deles):
+    limites_adocao: tuple[float, float] = (0.0, 10.0)  # expoente da lei de potência no tempo
+    limites_juro: tuple[float, float] = (-0.6, 0.0)  # variação de log(valor) por p.p. de juro real
+    limites_dificuldade: tuple[float, float] = (0.0, 1.5)  # elasticidade à dificuldade
 
 
 ATIVOS: dict[str, ParametrosAtivo] = {
@@ -42,24 +47,13 @@ ATIVOS: dict[str, ParametrosAtivo] = {
         ticker="BTC",
         simbolo_binance="BTCUSDT",
         data_genesis=datetime(2009, 1, 3),
-        alpha_fixo=3.4,
-        beta=0.18,
-        delta=0.5,
-        usa_dificuldade=True,
-        usa_ciclo_halving=True,
     ),
-    # O Ethereum é Proof-of-Stake desde set/2022 (sem mineração) e não tem halving.
-    # Por isso o modelo do ETH usa só o núcleo macro (liquidez, juro real, DXY e
-    # escassez), e o ALPHA é calibrado com dados passados.
+    # O Ethereum é Proof-of-Stake desde set/2022 (sem mineração) e não tem halving:
+    # o modelo é o mesmo do BTC, com a adoção contada desde o lançamento do ETH.
     "Ethereum (ETH)": ParametrosAtivo(
         nome="Ethereum (ETH)",
         ticker="ETH",
         simbolo_binance="ETHUSDT",
         data_genesis=datetime(2015, 7, 30),
-        alpha_fixo=None,
-        beta=0.0,
-        delta=0.5,
-        usa_dificuldade=False,
-        usa_ciclo_halving=False,
     ),
 }

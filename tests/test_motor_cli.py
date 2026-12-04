@@ -7,7 +7,7 @@ from tests.conftest import series_sinteticas
 
 def test_cli_gera_planilha_e_grafico(tmp_path, monkeypatch):
     hoje = pd.Timestamp.now().normalize()
-    series = series_sinteticas(inicio=hoje - pd.Timedelta(days=899), dias=900)
+    series = series_sinteticas(inicio=hoje - pd.Timedelta(days=1199), dias=1200)  # 2 anos para estimar + 1 de janela
     monkeypatch.setattr(dados, "buscar_fonte", lambda coluna, simbolo, inicio, chave: series[coluna])
     saida, grafico = tmp_path / "oem.csv", tmp_path / "oem.html"
 

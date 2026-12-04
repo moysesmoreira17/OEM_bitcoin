@@ -28,7 +28,6 @@ class Contexto:
     params: Parametros
     caixa: float
     saldo_cripto: float
-    alpha_calibrado: bool
 
 
 def _pct(valor: float, casas: int = 1) -> str:
@@ -123,14 +122,19 @@ def tela_monitoramento(ctx: Contexto) -> None:
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Preço Justo OEM (BRL)", f"R$ {u['OEM']:,.0f}")
-    c2.metric(f"Mercado {tk} (BRL)", f"R$ {u['Mercado']:,.0f}", f"{delta * 100:.2f}% (Delta OEM)")
-    c3.metric("Z-Score de Preço (365d)", f"{u['Z_Score']:.2f}", f"Limite em {p.z_limite:.1f}", delta_color="inverse")
+    c2.metric(f"Mercado {tk} (BRL)", f"R$ {u['Mercado']:,.0f}")
+    # Sem seta de variação: o desconto não é uma alta nem uma queda do preço.
+    if delta >= 0:
+        c2.caption(f"**{delta * 100:.1f}% abaixo** do valor justo (potencial de +{(u['OEM'] / u['Mercado'] - 1) * 100:.0f}%)")
+    else:
+        c2.caption(f"**{-delta * 100:.1f}% acima** do valor justo")
+    c3.metric("Z-Score de Preço (365d)", f"{u['Z_Score']:.2f}")
+    c3.caption(f"Limite de saturação: {p.z_limite:.1f}")
     with c4:
         st.markdown(f"<h4 style='text-align: center; color: {cor}; margin-bottom: 0px;'>{status}</h4>", unsafe_allow_html=True)
         st.markdown(f"<p style='text-align: center; font-size: 14px;'><b>Ação:</b> {recomendacao}</p>", unsafe_allow_html=True)
 
-    origem_alpha = "calibrado só com dados passados" if ctx.alpha_calibrado else "fixo"
-    st.caption(f"ALPHA em uso: {u['Alpha']:.4g} ({origem_alpha}).")
+    st.caption(f"Coeficientes em vigor (estimados só com semanas anteriores): {modelo.descrever_coeficientes(u)}.")
     st.markdown("---")
 
     st.markdown(f"#### 🔗 Correlação de retornos semanais ({ctx.meses} meses)")

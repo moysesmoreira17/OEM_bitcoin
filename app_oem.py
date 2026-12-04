@@ -1,3 +1,5 @@
+import hmac
+
 import streamlit as st
 import pandas as pd
 from dateutil.relativedelta import relativedelta
@@ -10,6 +12,26 @@ from oem.estrategia import Parametros
 # 0. PORTA DO COFRE (LOGIN INSTITUCIONAL)
 # ==========================================
 st.set_page_config(page_title="Terminal Quantitativo OEM (BRL)", layout="wide")
+
+# Chaves dos segredos que são configuração, não usuários.
+CHAVES_DE_CONFIGURACAO = {"FRED_API_KEY", "usuarios"}
+
+
+def credenciais_validas(usuario: str, senha: str) -> bool:
+    """Usuários ficam na seção [usuarios] dos segredos (usuario = "senha").
+    Enquanto ela não existir, vale o formato antigo (usuario = "senha" na raiz),
+    mas nunca uma chave de configuração como a FRED_API_KEY."""
+    if not usuario or not senha:
+        return False
+    if "usuarios" in st.secrets:
+        usuarios = dict(st.secrets["usuarios"])
+    else:
+        usuarios = {k: v for k, v in st.secrets.items() if k not in CHAVES_DE_CONFIGURACAO}
+    esperado = usuarios.get(usuario)
+    if not isinstance(esperado, str):
+        return False
+    return hmac.compare_digest(esperado.encode("utf-8"), senha.encode("utf-8"))
+
 
 if 'autenticado' not in st.session_state:
     st.session_state.autenticado = False
@@ -25,7 +47,7 @@ if not st.session_state.autenticado:
         senha = st.text_input("Senha", type="password")
         
         if st.button("Autenticar", use_container_width=True):
-            if usuario in st.secrets and st.secrets[usuario] == senha:
+            if credenciais_validas(usuario, senha):
                 st.session_state.autenticado = True
                 st.rerun() 
             else:
@@ -77,20 +99,14 @@ janela_cin = st.sidebar.slider("Janela Momentum (Dias)", 1, 30, int(st.session_s
 sensibilidade = st.sidebar.slider("Força do Modulador", 1.0, 10.0, float(st.session_state.opt_sens), step=0.5)
 z_score_limite = st.sidebar.slider(
     "Limite Crítico do Z-Score de Preço", 2.0, 8.0, float(st.session_state.opt_zscore), step=0.5,
-    help="Distância do preço até a média de 365 dias, em desvios-padrão. Não é o MVRV on-chain.",
+    help="Distância do log do preço até a sua média de 365 dias, em desvios-padrão. Não é o MVRV on-chain.",
 )
 
-st.sidebar.subheader("🧮 Calibração do Modelo")
-if ativo.alpha_fixo is None:
-    calibrar_alpha = True
-    st.sidebar.caption(f"O ALPHA do {ticker_curto} é sempre calibrado só com dados passados.")
-else:
-    calibrar_alpha = st.sidebar.checkbox(
-        "Calibrar ALPHA só com dados passados",
-        value=False,
-        help=f"Desligado: usa o ALPHA fixo ({ativo.alpha_fixo}). Ligado: em cada dia, o ALPHA é a mediana de "
-        "preço/modelo de todos os dias anteriores, sem olhar o futuro.",
-    )
+st.sidebar.subheader("🧮 Modelo")
+st.sidebar.caption(
+    f"Os coeficientes do valor justo do {ticker_curto} são estimados toda semana só com as semanas "
+    "anteriores (sem olhar o futuro). Nenhum é escolhido à mão."
+)
 
 st.sidebar.markdown("---")
 if st.sidebar.button("Sair (Logout)", width="stretch"):
@@ -128,12 +144,12 @@ if base is None:
 if falhas_opcionais:
     st.warning(f"⚠️ Fontes opcionais indisponíveis (algumas correlações e gráficos ficam de fora): {', '.join(falhas_opcionais)}")
 
-df_completo = modelo.calcular_oem(base, ativo, calibrar_alpha)
+df_completo = carregamento.calcular_oem(base, ativo.nome)
 inicio_janela = pd.Timestamp.now().normalize() - relativedelta(months=meses)
 df_janela = modelo.recortar_janela(df_completo, inicio_janela)
 
 if len(df_janela) < 2:
-    st.error("🛑 Não há dados suficientes nesta janela (o ALPHA calibrado precisa de pelo menos 180 dias de histórico antes).")
+    st.error("🛑 Não há dados suficientes nesta janela (o modelo precisa de 2 anos de histórico antes da primeira estimativa).")
     st.stop()
 if df_janela.index[0] > inicio_janela + pd.Timedelta(days=7):
     st.caption(f"ℹ️ Os dados disponíveis começam em {df_janela.index[0]:%d/%m/%Y}.")
@@ -146,7 +162,6 @@ contexto = telas.Contexto(
     params=parametros,
     caixa=caixa,
     saldo_cripto=saldo_cripto,
-    alpha_calibrado=calibrar_alpha,
 )
 ABAS[aba_selecionada](contexto)
 st.caption(telas.AVISO_LEGAL)

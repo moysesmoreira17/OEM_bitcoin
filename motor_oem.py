@@ -38,7 +38,7 @@ def montar_tabela(df: pd.DataFrame, p: estrategia.Parametros) -> pd.DataFrame:
             "Preco_Mercado_BRL": df["Mercado"].round(2),
             "Delta_%": ((df["OEM"] - df["Mercado"]) / df["OEM"] * 100).round(2),
             "Z_Score_Preco": df["Z_Score"].round(2),
-            "Alpha": df["Alpha"].round(4),
+            **{c: df[c].round(4) for c in df.columns if c.startswith("Coef_")},
             "Regime": regimes,
         }
     )
@@ -58,7 +58,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--meses", type=int, default=48, help="meses de histórico (padrão: 48)")
     parser.add_argument("--saida", default="Historico_OEM.xlsx", help="arquivo .xlsx ou .csv")
     parser.add_argument("--semanal", action="store_true", help="só as sextas-feiras")
-    parser.add_argument("--calibrar-alpha", action="store_true", help="ALPHA calibrado só com dados passados")
     parser.add_argument("--grafico", help="salva um gráfico interativo .html")
     args = parser.parse_args(argv)
 
@@ -75,7 +74,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[ERRO] {falha}", file=sys.stderr)
         return 1
 
-    df = modelo.recortar_janela(modelo.calcular_oem(base, ativo, args.calibrar_alpha), hoje - relativedelta(months=args.meses))
+    df = modelo.recortar_janela(modelo.calcular_oem(base, ativo), hoje - relativedelta(months=args.meses))
     tabela = montar_tabela(df, estrategia.Parametros())  # momentum calculado com dados diários
     if args.semanal:
         sextas = df.index.day_of_week == 4

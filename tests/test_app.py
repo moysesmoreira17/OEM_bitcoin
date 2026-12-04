@@ -123,3 +123,29 @@ def test_fonte_que_falhou_espera_antes_de_tentar_de_novo(fontes_simuladas, monke
     [b for b in at.button if "Tentar novamente" in b.label][0].click().run()
     assert chamadas.count("BRL") == 2
     assert not at.exception and not at.error and at.metric
+
+
+def _tentar_login(segredos: dict, usuario: str, senha: str) -> AppTest:
+    at = AppTest.from_file(str(RAIZ / "app_oem.py"), default_timeout=60)
+    for chave, valor in segredos.items():
+        at.secrets[chave] = valor
+    at.run()
+    at.text_input[0].set_value(usuario)
+    at.text_input[1].set_value(senha)
+    [b for b in at.button if "Autenticar" in b.label][0].click().run()
+    return at
+
+
+@pytest.mark.parametrize(
+    "segredos",
+    [
+        {"FRED_API_KEY": "chave-fred", "admin": "senha-boa"},  # formato antigo (raiz)
+        {"FRED_API_KEY": "chave-fred", "usuarios": {"admin": "senha-boa"}},  # seção [usuarios]
+    ],
+)
+def test_login_aceita_so_usuarios(fontes_simuladas, segredos):
+    assert _tentar_login(segredos, "admin", "senha-boa").session_state["autenticado"]
+    assert not _tentar_login(segredos, "admin", "errada").session_state["autenticado"]
+    # A chave da FRED não serve como usuário/senha.
+    assert not _tentar_login(segredos, "FRED_API_KEY", "chave-fred").session_state["autenticado"]
+    assert not _tentar_login(segredos, "admin", "").session_state["autenticado"]
