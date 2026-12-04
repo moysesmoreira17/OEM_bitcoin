@@ -15,7 +15,7 @@ def test_cli_gera_planilha_e_grafico(tmp_path, monkeypatch):
 
     tabela = pd.read_csv(saida)
     assert 50 <= len(tabela) <= 54  # ~52 sextas-feiras
-    assert set(tabela["Regime"]) <= {"COMPRA", "VENDA", "DCA", "SATURACAO"}
+    assert tabela["Exposicao_Alvo_%"].between(0, 100).all()
     assert grafico.stat().st_size > 0
 
 

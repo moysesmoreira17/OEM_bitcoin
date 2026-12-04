@@ -7,7 +7,7 @@ from oem.config import ATIVOS
 from oem.estrategia import Parametros
 
 BTC = ATIVOS["Bitcoin (BTC)"]
-GRADE_PEQUENA = {"janelas": [7, 14], "riscos": [1.0, 3.0], "sensibilidades": [1.0, 5.0], "compras": [0.3, 0.9], "vendas": [0.1, 0.6]}
+GRADE_PEQUENA = {"janelas": [7, 14], "riscos": [0.0, 2.0], "sensibilidades": [0.0, 5.0], "medias": [0, 100], "velocidades": [0.05, 0.3]}
 CARTEIRA = otimizador.Carteira(5000.0, 0.0, 1000.0, 0.001)
 
 

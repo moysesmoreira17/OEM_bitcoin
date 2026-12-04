@@ -35,10 +35,14 @@ class ParametrosAtivo:
     # dificuldade segue o próprio preço (mineradores ligam máquinas quando dá lucro)
     # e cresce com a eficiência dos ASICs, então ela torna o valor justo circular.
     usa_dificuldade: bool = False
+    # Inclui o Nasdaq 100 como regressor (apetite a risco). Deixa o valor justo mais colado
+    # ao preço, mas nos testes de 2021 a 2026 o desconto passou a prever na direção errada.
+    usa_nasdaq: bool = False
     # Limites dos coeficientes (o estimador não sai deles):
     limites_adocao: tuple[float, float] = (0.0, 10.0)  # expoente da lei de potência no tempo
     limites_juro: tuple[float, float] = (-0.6, 0.0)  # variação de log(valor) por p.p. de juro real
     limites_dificuldade: tuple[float, float] = (0.0, 1.5)  # elasticidade à dificuldade
+    limites_nasdaq: tuple[float, float] = (0.0, 2.0)  # elasticidade ao Nasdaq 100
 
 
 ATIVOS: dict[str, ParametrosAtivo] = {

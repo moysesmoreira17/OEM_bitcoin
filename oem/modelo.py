@@ -3,6 +3,7 @@
     log(Preço / Liquidez) = c0 + c_adoção · log(anos desde a gênese)
                                + c_juro · juro real (p.p.)
                                [+ c_dif · log(dificuldade), se ligada]
+                               [+ c_ndx · log(Nasdaq 100), se ligada]
 
     Liquidez = M2 × (100 / DXY)
 
@@ -42,6 +43,8 @@ def regressores(base: pd.DataFrame, ativo: ParametrosAtivo) -> pd.DataFrame:
     x["Juro"] = base["Juro"].astype(float)
     if ativo.usa_dificuldade:
         x["Dificuldade"] = np.log(base["Diff"].astype(float))
+    if ativo.usa_nasdaq:
+        x["Nasdaq"] = np.log(base["NDX"].astype(float))
     return x
 
 
@@ -50,6 +53,7 @@ def _limites(ativo: ParametrosAtivo, colunas) -> list[tuple[float, float]]:
         "Adocao": ativo.limites_adocao,
         "Juro": ativo.limites_juro,
         "Dificuldade": ativo.limites_dificuldade,
+        "Nasdaq": ativo.limites_nasdaq,
     }
     return [por_coluna[c] for c in colunas]
 
@@ -143,6 +147,8 @@ def descrever_coeficientes(linha: pd.Series) -> str:
     partes.append(f"juro real: {np.expm1(linha['Coef_Juro']) * 100:+.0f}% no valor justo por +1 p.p.")
     if "Coef_Dificuldade" in linha:
         partes.append(f"elasticidade à dificuldade: {linha['Coef_Dificuldade']:.2f}")
+    if "Coef_Nasdaq" in linha:
+        partes.append(f"elasticidade ao Nasdaq: {linha['Coef_Nasdaq']:.2f}")
     return " · ".join(partes)
 
 

@@ -22,13 +22,14 @@ from oem import config, dados, estrategia, modelo
 ATIVOS_POR_TICKER = {a.ticker: a for a in config.ATIVOS.values()}
 
 
-def montar_tabela(df: pd.DataFrame, p: estrategia.Parametros) -> pd.DataFrame:
-    momentum = estrategia.calcular_momentum(df["Mercado"], p.janela_momentum)
-    regimes = []
-    for (_, linha), mom in zip(df.iterrows(), momentum):
-        delta = estrategia.calcular_delta(linha["OEM"], linha["Mercado"])
-        # Saldo e caixa simbólicos: aqui só interessa o regime (compra/venda/...).
-        regimes.append(estrategia.decidir_acao(delta, mom, linha["Z_Score"], 1e9, 1.0, p).regime)
+def montar_tabela(df: pd.DataFrame, p: estrategia.Parametros, historico: pd.Series | None = None) -> pd.DataFrame:
+    """Uma linha por dia com o valor justo e a exposição-alvo que a regra pediria."""
+    historico = df["Mercado"] if historico is None else historico
+    _, medias = estrategia.indicadores(historico, df.index, p.janela_momentum, p.media_tendencia)
+    alvos = [
+        estrategia.exposicao_alvo(linha["OEM"], linha["Mercado"], media, linha["Z_Score"], p)[0]
+        for (_, linha), media in zip(df.iterrows(), medias)
+    ]
     return pd.DataFrame(
         {
             "Data": df.index.strftime("%d/%m/%Y"),
@@ -39,7 +40,7 @@ def montar_tabela(df: pd.DataFrame, p: estrategia.Parametros) -> pd.DataFrame:
             "Delta_%": ((df["OEM"] - df["Mercado"]) / df["OEM"] * 100).round(2),
             "Z_Score_Preco": df["Z_Score"].round(2),
             **{c: df[c].round(4) for c in df.columns if c.startswith("Coef_")},
-            "Regime": regimes,
+            "Exposicao_Alvo_%": (pd.Series(alvos, index=df.index) * 100).round(1).to_numpy(),
         }
     )
 
@@ -74,8 +75,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[ERRO] {falha}", file=sys.stderr)
         return 1
 
-    df = modelo.recortar_janela(modelo.calcular_oem(base, ativo), hoje - relativedelta(months=args.meses))
-    tabela = montar_tabela(df, estrategia.Parametros())  # momentum calculado com dados diários
+    completo = modelo.calcular_oem(base, ativo)
+    df = modelo.recortar_janela(completo, hoje - relativedelta(months=args.meses))
+    tabela = montar_tabela(df, estrategia.Parametros(), completo["Mercado"])  # média de tendência com dados diários
     if args.semanal:
         sextas = df.index.day_of_week == 4
         tabela, df = tabela[sextas], df[sextas]

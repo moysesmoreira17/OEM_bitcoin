@@ -118,3 +118,11 @@ def test_descrever_coeficientes():
 def test_oem_com_dxy_atual():
     assert math.isclose(modelo.oem_com_dxy_atual(1000.0, 100.0, 110.0), 1000.0 * 100 / 110)
     assert np.isclose(modelo.oem_com_dxy_atual(1000.0, 40.0, 45.0), 1000.0)  # piso de 50 nos dois
+
+
+def test_nasdaq_opcional_entra_como_regressor(base):
+    com = modelo.calcular_oem(base, replace(BTC, usa_nasdaq=True))
+    assert "Coef_Nasdaq" in com and com["OEM"].notna().any()
+    coef = com["Coef_Nasdaq"].dropna()
+    assert (coef >= BTC.limites_nasdaq[0]).all() and (coef <= BTC.limites_nasdaq[1]).all()
+    assert "Coef_Nasdaq" not in modelo.calcular_oem(base, BTC)

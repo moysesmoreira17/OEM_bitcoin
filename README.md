@@ -85,6 +85,52 @@ Liquidez = M2 dos EUA × (100 / DXY)
   desde 2020; a curva logística de adoção com centro escolhido à mão (no ETH ela impunha
   ~15% de alta por ano em 2026); e o multiplicador "M2 global" (×4,8), que não mudava nada.
 
+## Regra de compra e venda (exposição-alvo)
+
+A regra decide quanto do patrimônio (caixa + cripto) deve estar em cripto e anda até
+esse alvo aos poucos. Compra e venda são simétricas.
+
+1. **Tendência.** Com o preço acima da média de 200 dias, o alvo fica na metade de cima
+   da faixa de exposição (por padrão, 50–100%); abaixo dela, na metade de baixo (0–50%).
+   Média 0 desliga o filtro.
+2. **Valor justo.** Dentro dessa metade, o alvo parte do centro e anda
+   `agressividade/2 × log(justo/preço)`: sobe com desconto, desce com prêmio.
+   Agressividade 0 ignora o valor justo.
+3. **Saturação.** Com o Z-Score de preço no limite, o alvo vai ao piso da faixa e a
+   regra não compra.
+4. **Ritmo.** Cada dia cobre só uma fração (velocidade, padrão 10%) da distância até o
+   alvo. O momentum só freia: compra mais devagar quando o preço vem caindo e vende
+   mais devagar quando vem subindo. Ordens abaixo de R$ 30 não são enviadas.
+
+Ela substitui a regra antiga (até 90% do caixa por dia na compra e 10% do saldo na
+venda, com o momentum *acelerando* compras em queda). No backtest diário de 08/2019 a
+12/2026, com o valor justo atual, aportes de R$ 1.000/mês e taxa de 0,1%:
+
+| Regra | Retorno TWR | Drawdown máx. | Sharpe | Exposição média |
+|---|---|---|---|---|
+| DCA (compra e segura) | +565% | −78% | 0,73 | 100% |
+| Antiga (90%/10% por dia) | +33% | −49% | 0,30 | 39% |
+| Nova (padrões) | +395% | −41% | 0,82 | 47% |
+| Nova sem filtro de tendência | +117% | −39% | 0,51 | 35% |
+| Nova com agressividade 0 (só tendência) | +512% | −52% | 0,86 | 55% |
+
+Nesse período o desconto frente ao valor justo, sozinho, não melhorou o resultado:
+quem fez a diferença foi o filtro de tendência. Os parâmetros podem ser escolhidos no
+otimizador walk-forward, que inclui agressividade 0 e média 0 na grade.
+
+## Correlação com o preço
+
+O painel mostra a correlação entre os retornos do preço e do valor justo em 1 semana,
+1 mês, 3 meses e 1 ano. Uma âncora de valor justo não deve acompanhar o preço semana a
+semana: a correlação semanal só chega perto de 1 se o valor justo copiar o preço, e aí
+o desconto deixa de dizer alguma coisa. Nasdaq e DXY juntos explicam ~6% da variação
+semanal do BTC (correlação ~0,24), o que é um teto prático para fatores macro.
+
+A opção **Incluir Nasdaq 100 no valor justo** deixa o valor justo mais colado ao preço
+(em 2021–2026, correlação semanal 0,17 → 0,28 e anual 0,68 → 0,82), mas o desconto
+passou a prever o retorno seguinte na direção errada e a estratégia piorou. Por isso
+ela vem desligada.
+
 ## Escolhas de metodologia
 
 - **Uma regra só.** O painel live, o backtest e o otimizador chamam a mesma função

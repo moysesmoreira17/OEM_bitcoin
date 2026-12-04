@@ -56,28 +56,33 @@ def _entradas_carteira(prefixo: str, ticker: str) -> otimizador.Carteira:
 # ==========================================
 def _descrever_decisao(decisao: estrategia.Decisao, ctx: Contexto, preco_brl: float) -> tuple[str, str, str]:
     tk, p = ctx.ativo.ticker, ctx.params
-    sem_caixa = f"Caixa abaixo do mínimo de R$ {p.caixa_minimo:,.0f} para comprar."
-    sem_saldo = f"Sem saldo em {tk} para vender."
+    caminho = f"Exposição em {tk}: {decisao.exposicao * 100:.0f}% → alvo {decisao.alvo * 100:.0f}%."
+    total = ctx.caixa + ctx.saldo_cripto * preco_brl
+    falta = (decisao.alvo - decisao.exposicao) * total
 
-    if decisao.regime == estrategia.SATURACAO:
-        qtd = ctx.saldo_cripto * decisao.frac_venda
-        texto = (
-            f"Preço muito acima da média de 365 dias: venda {qtd:.4f} {tk} (~R$ {qtd * preco_brl:,.2f}). Não compre agora."
-            if qtd > 0
-            else f"{sem_saldo} Não compre agora."
-        )
-        return "🚨 SATURAÇÃO (Z-Score de preço)", "#FF00FF", texto
     if decisao.regime == estrategia.COMPRA:
         valor = ctx.caixa * decisao.frac_compra
-        texto = f"Compre R$ {valor:,.2f} ({decisao.frac_compra * 100:.1f}% do Caixa)" if valor > 0 else sem_caixa
-        return "🟢 COMPRA", "#00FF00", texto
-    if decisao.regime == estrategia.VENDA:
+        return "🟢 COMPRA", "#00FF00", f"Compre R$ {valor:,.2f} hoje. {caminho}"
+    if decisao.regime in (estrategia.VENDA, estrategia.SATURACAO) and decisao.frac_venda > 0:
         qtd = ctx.saldo_cripto * decisao.frac_venda
-        texto = f"Venda {qtd:.4f} {tk} (Receba ~R$ {qtd * preco_brl:,.2f})" if qtd > 0 else sem_saldo
+        texto = f"Venda {qtd:.4f} {tk} hoje (~R$ {qtd * preco_brl:,.2f}). {caminho}"
+        if decisao.regime == estrategia.SATURACAO:
+            return "🚨 SATURAÇÃO (Z-Score de preço)", "#FF00FF", "Preço muito acima da média de 365 dias. " + texto
         return "🔴 VENDA PARCIAL", "#FF0000", texto
-    valor = ctx.caixa * decisao.frac_compra
-    texto = f"Compre apenas R$ {valor:,.2f} ({p.dca_passivo * 100:.0f}% do Caixa)" if valor > 0 else sem_caixa
-    return "🔵 DCA PASSIVO", "#00BFFF", texto
+    if decisao.regime == estrategia.SATURACAO:
+        return "🚨 SATURAÇÃO (Z-Score de preço)", "#FF00FF", f"Não compre agora. {caminho}"
+    if abs(falta) < p.ordem_minima:
+        return "🔵 MANTER", "#00BFFF", f"Carteira já perto do alvo. {caminho}"
+    if falta > 0 and ctx.caixa < p.ordem_minima:
+        motivo = f"caixa abaixo da ordem mínima de R$ {p.ordem_minima:,.0f}"
+    elif falta < 0 and ctx.saldo_cripto <= 0:
+        motivo = f"sem saldo em {tk} para vender"
+    elif abs(decisao.valor_desejado) < 1e-9:
+        motivo = "o freio de momentum segurou a ordem"
+    else:
+        motivo = f"a ordem de hoje (R$ {abs(decisao.valor_desejado):,.2f}) fica abaixo do mínimo de R$ {p.ordem_minima:,.0f}"
+    sentido = "comprar" if falta > 0 else "vender"
+    return "🔵 MANTER", "#00BFFF", f"Nenhuma ordem hoje: {motivo}. {caminho} Faltaria {sentido} ~R$ {abs(falta):,.2f} para chegar ao alvo."
 
 
 def tela_monitoramento(ctx: Contexto) -> None:
@@ -116,8 +121,11 @@ def tela_monitoramento(ctx: Contexto) -> None:
     historico = ctx.df_completo["Mercado"].copy()
     historico.loc[ultimo] = u["Mercado"]
     momentum = float(estrategia.calcular_momentum(historico, p.janela_momentum)[-1])
+    media = float(estrategia.calcular_media(historico, p.media_tendencia)[-1])
     delta = estrategia.calcular_delta(u["OEM"], u["Mercado"])
-    decisao = estrategia.decidir_acao(delta, momentum, float(u["Z_Score"]), ctx.caixa, ctx.saldo_cripto, p)
+    decisao = estrategia.decidir_acao(
+        float(u["OEM"]), float(u["Mercado"]), media, momentum, float(u["Z_Score"]), ctx.caixa, ctx.saldo_cripto, p
+    )
     status, cor, recomendacao = _descrever_decisao(decisao, ctx, float(u["Mercado"]))
 
     c1, c2, c3, c4 = st.columns(4)
@@ -134,14 +142,26 @@ def tela_monitoramento(ctx: Contexto) -> None:
         st.markdown(f"<h4 style='text-align: center; color: {cor}; margin-bottom: 0px;'>{status}</h4>", unsafe_allow_html=True)
         st.markdown(f"<p style='text-align: center; font-size: 14px;'><b>Ação:</b> {recomendacao}</p>", unsafe_allow_html=True)
 
-    st.caption(f"Coeficientes em vigor (estimados só com semanas anteriores): {modelo.descrever_coeficientes(u)}")
+    if p.media_tendencia > 0 and np.isfinite(media):
+        lado = "acima" if u["Mercado"] >= media else "abaixo"
+        tendencia = f"Preço {lado} da média de {p.media_tendencia} dias (R$ {media:,.0f})"
+    else:
+        tendencia = "Filtro de tendência desligado"
+    st.caption(f"{tendencia} · coeficientes do valor justo (estimados só com semanas anteriores): {modelo.descrever_coeficientes(u)}")
     st.markdown("---")
 
-    st.markdown(f"#### 🔗 Correlação de retornos semanais ({ctx.meses} meses)")
-    pares = [(f"{tk} vs OEM", "OEM"), (f"{tk} vs Nasdaq", "NDX"), (f"{tk} vs 1/DXY", "1_DXY"), (f"{tk} vs Yuan", "CNY_USD")]
+    st.markdown(f"#### 🔗 {tk} vs Valor Justo: correlação dos retornos por horizonte ({ctx.meses} meses)")
+    horizontes = [(1, "1 semana"), (4, "1 mês"), (13, "3 meses"), (52, "1 ano")]
+    for coluna_st, (semanas, rotulo) in zip(st.columns(len(horizontes)), horizontes):
+        coluna_st.metric(rotulo, _num(metricas.correlacao_retornos(df, "Mercado", "OEM", semanas)))
+    st.caption(
+        "Correlação entre as variações do preço e do valor justo em cada horizonte (retornos em log, semanas sobrepostas). "
+        "O valor justo é uma âncora lenta: perto de 1 na semana só se ele copiasse o preço, e aí o desconto não diria nada."
+    )
+    st.markdown(f"#### 🌐 {tk} vs fatores macro (retornos semanais)")
+    pares = [(f"{tk} vs Nasdaq", "NDX"), (f"{tk} vs 1/DXY", "1_DXY"), (f"{tk} vs Yuan", "CNY_USD")]
     for coluna_st, (rotulo, coluna) in zip(st.columns(len(pares)), pares):
         coluna_st.metric(rotulo, _num(metricas.correlacao_retornos_semanais(df, "Mercado", coluna)))
-    st.caption("Correlação entre as variações semanais, não entre os níveis de preço (níveis com tendência sempre parecem correlacionados).")
 
     fig = make_subplots(
         rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.06, row_heights=[0.5, 0.25, 0.25],
@@ -187,8 +207,9 @@ def tela_backtest(ctx: Contexto) -> None:
     carteira = _entradas_carteira("bt", tk)
 
     meses = estrategia.chaves_mes(df.index)
+    momentum, medias = estrategia.indicadores(ctx.df_completo["Mercado"], df.index, p.janela_momentum, p.media_tendencia)
     res_oem = estrategia.simular_estrategia(
-        df["Mercado"], df["OEM"], df["Z_Score"], estrategia.calcular_momentum(df["Mercado"], p.janela_momentum),
+        df["Mercado"], df["OEM"], df["Z_Score"], momentum, medias,
         meses, p, carteira.capital_inicial, carteira.cripto_inicial, carteira.aporte_mensal, carteira.taxa,
     )
     res_dca = estrategia.simular_dca(df["Mercado"], meses, carteira.capital_inicial, carteira.cripto_inicial, carteira.aporte_mensal, carteira.taxa)
@@ -199,7 +220,7 @@ def tela_backtest(ctx: Contexto) -> None:
     with c1:
         _coluna_metricas("Benchmark (DCA)", m_dca)
     with c2:
-        _coluna_metricas("Estratégia OEM (Ativo + Z-Score)", m_oem)
+        _coluna_metricas("Estratégia OEM (Exposição-Alvo)", m_oem)
     with c3:
         st.subheader("Carteira Final OEM")
         st.metric("Caixa Restante", f"R$ {res_oem.caixa_final:,.2f}")
@@ -265,7 +286,8 @@ def tela_otimizador(ctx: Contexto) -> None:
         barra = st.progress(0.0, text="Testando combinações no período de treino...")
         try:
             resultado = otimizador.otimizar_walk_forward(
-                ctx.df, fracao, carteira, ctx.params, progresso=lambda x: barra.progress(x, text=f"Testando combinações... {x:.0%}")
+                ctx.df, fracao, carteira, ctx.params, progresso=lambda x: barra.progress(x, text=f"Testando combinações... {x:.0%}"),
+                historico=ctx.df_completo["Mercado"],
             )
         except ValueError as erro:
             barra.empty()
@@ -284,8 +306,7 @@ def tela_otimizador(ctx: Contexto) -> None:
         f"**Teste:** {res.inicio_teste:%d/%m/%Y} → {res.fim_teste:%d/%m/%Y}"
     )
     tabela = res.melhores.copy()
-    for coluna in ("Teto Compra (%)", "Teto Venda (%)"):
-        tabela[coluna] = tabela[coluna].map(_rotulo_pct)
+    tabela["Velocidade (%/dia)"] = tabela["Velocidade (%/dia)"].map(_rotulo_pct)
     for coluna in ("Retorno TWR Teste", "Drawdown Teste"):
         tabela[coluna] = tabela[coluna].map(_pct)
     for coluna in ("Sortino Treino (Consenso)", "Sortino Teste"):
@@ -307,21 +328,22 @@ def tela_otimizador(ctx: Contexto) -> None:
         st.session_state.opt_janela = p.janela_momentum
         st.session_state.opt_risco = p.risco
         st.session_state.opt_sens = p.sensibilidade
-        st.session_state.opt_buy = int(round(p.max_compra * 100))
-        st.session_state.opt_sell = int(round(p.max_venda * 100))
+        st.session_state.opt_media = p.media_tendencia
+        st.session_state.opt_vel = int(round(p.velocidade * 100))
         st.session_state.opt_treino = (tk, res.inicio_treino, res.fim_treino)
         st.rerun()
 
     st.caption("Mapas de calor: Sortino médio no período de treino.")
     c1, c2, c3 = st.columns(3)
     with c1:
-        _heatmap(res.grade, "Força do Modulador", "Agressividade Base", "Estabilidade: Motor vs Freio", "Viridis",
-                 lambda i: f"Modulador {i}", lambda c: f"Risco {c}")
+        _heatmap(res.grade, "Freio de Momentum", "Agressividade", "Freio vs Peso do Valor Justo", "Viridis",
+                 lambda i: f"Freio {i}", lambda c: f"Agress. {c}")
     with c2:
-        _heatmap(res.grade, "Força do Modulador", "Teto Compra (%)", "Absorção de Quedas", "Plasma",
-                 lambda i: f"Modulador {i}", _rotulo_pct)
+        _heatmap(res.grade, "Média de Tendência (Dias)", "Agressividade", "Tendência vs Peso do Valor Justo", "Plasma",
+                 lambda i: "sem filtro" if i == 0 else f"Média {i}d", lambda c: f"Agress. {c}")
     with c3:
-        _heatmap(res.grade, "Teto Venda (%)", "Teto Compra (%)", "Calibragem de Bolso", "Magma", _rotulo_pct, _rotulo_pct)
+        _heatmap(res.grade, "Velocidade (%/dia)", "Agressividade", "Ritmo vs Peso do Valor Justo", "Magma",
+                 _rotulo_pct, lambda c: f"Agress. {c}")
 
 
 # ==========================================

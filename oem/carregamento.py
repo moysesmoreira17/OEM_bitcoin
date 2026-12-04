@@ -9,6 +9,7 @@ usuário clica em "Tentar novamente").
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from typing import Callable, TypeVar
 
 import pandas as pd
@@ -64,9 +65,9 @@ def carregar_base(ativo: ParametrosAtivo, api_key_fred: str | None):
 
 
 @st.cache_data(ttl=3600, show_spinner=False, max_entries=8)
-def calcular_oem(base: pd.DataFrame, nome_ativo: str) -> pd.DataFrame:
+def calcular_oem(base: pd.DataFrame, nome_ativo: str, usa_nasdaq: bool = False) -> pd.DataFrame:
     """Modelo estimado em cache: só refaz a estimação quando os dados mudam."""
-    return modelo.calcular_oem(base, config.ATIVOS[nome_ativo])
+    return modelo.calcular_oem(base, replace(config.ATIVOS[nome_ativo], usa_nasdaq=usa_nasdaq))
 
 
 @st.cache_data(ttl=60, show_spinner=False)

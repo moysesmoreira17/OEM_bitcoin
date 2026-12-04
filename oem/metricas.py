@@ -69,13 +69,18 @@ def calcular_metricas(resultado: ResultadoSimulacao) -> Metricas:
     )
 
 
-def correlacao_retornos_semanais(df: pd.DataFrame, coluna_a: str, coluna_b: str) -> float:
-    """Correlação dos retornos semanais (log). Correlacionar níveis de preço dá
-    valores altos só porque as duas séries têm tendência."""
+def correlacao_retornos(df: pd.DataFrame, coluna_a: str, coluna_b: str, semanas: int = 1) -> float:
+    """Correlação dos retornos (log) em `semanas` semanas, com as séries amostradas
+    nas sextas-feiras (janelas sobrepostas). Correlacionar níveis de preço dá valores
+    altos só porque as duas séries têm tendência."""
     if coluna_a not in df or coluna_b not in df:
         return float("nan")
     semanal = df[[coluna_a, coluna_b]].resample("W-FRI").last()
-    retornos = np.log(semanal).diff().dropna()
+    retornos = np.log(semanal).diff(semanas).dropna()
     if len(retornos) < 8:
         return float("nan")
     return float(retornos[coluna_a].corr(retornos[coluna_b]))
+
+
+def correlacao_retornos_semanais(df: pd.DataFrame, coluna_a: str, coluna_b: str) -> float:
+    return correlacao_retornos(df, coluna_a, coluna_b, 1)

@@ -2,9 +2,23 @@
 
 A mesma função `decidir_acao` é usada pelo painel live, pelo backtest e pelo
 otimizador: o que é testado é exatamente o que roda ao vivo.
+
+A regra trabalha com uma **exposição-alvo** (fração do patrimônio em cripto):
+
+1. Tendência: com o preço acima da média de N dias, a exposição fica na metade
+   de cima da faixa [mínima, máxima]; abaixo da média, na metade de baixo.
+2. Valor justo: dentro dessa metade, o alvo sobe quando o preço está abaixo do
+   valor justo e desce quando está acima (agressividade/2 × log(justo/preço)).
+3. Saturação: com o Z-Score de preço no limite, o alvo vai para o piso da faixa.
+4. Ritmo: a cada dia anda só uma fração (velocidade) do caminho até o alvo, e o
+   momentum só freia: compra mais devagar em queda e vende mais devagar em alta.
+
+Compra e venda são simétricas: a mesma distância até o alvo gera o mesmo tamanho
+de ordem nos dois sentidos.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import NamedTuple, Sequence
 
@@ -14,27 +28,29 @@ import pandas as pd
 SATURACAO = "SATURACAO"
 COMPRA = "COMPRA"
 VENDA = "VENDA"
-DCA = "DCA"
+MANTER = "MANTER"
 
 
 @dataclass(frozen=True)
 class Parametros:
-    risco: float = 3.0  # agressividade dinâmica base
-    sensibilidade: float = 5.0  # força do modulador de momentum
-    max_compra: float = 0.90  # fração máxima do caixa por compra
-    max_venda: float = 0.10  # fração máxima do saldo cripto por venda
-    z_limite: float = 4.0  # Z-Score de preço que dispara a venda de saturação
+    risco: float = 2.0  # agressividade: inclinação do alvo frente ao desconto (alvo += risco/2 × log(justo/preço))
+    sensibilidade: float = 5.0  # força do freio de momentum (0 = sem freio)
     janela_momentum: int = 14  # dias usados no momentum
-    limiar_compra: float = 0.02  # desconto mínimo frente ao valor justo para comprar
-    limiar_venda: float = -0.10  # prêmio a partir do qual vende
-    dca_passivo: float = 0.01  # fração do caixa comprada na zona neutra
-    caixa_minimo: float = 30.0  # abaixo disso não há compra (ordem mínima)
+    z_limite: float = 4.0  # Z-Score de preço que leva o alvo ao piso da faixa
+    exposicao_min: float = 0.0  # fração mínima do patrimônio em cripto
+    exposicao_max: float = 1.0  # fração máxima do patrimônio em cripto
+    media_tendencia: int = 200  # dias da média móvel do filtro de tendência (0 = sem filtro)
+    velocidade: float = 0.10  # fração da distância até o alvo percorrida por dia
+    ordem_minima: float = 30.0  # ordens menores que isso (R$) não são enviadas
 
 
 class Decisao(NamedTuple):
     regime: str
     frac_compra: float = 0.0  # fração do caixa a comprar
     frac_venda: float = 0.0  # fração do saldo cripto a vender
+    alvo: float = 0.0  # exposição-alvo
+    exposicao: float = 0.0  # exposição atual
+    valor_desejado: float = 0.0  # R$ que a regra quis negociar hoje (+ compra, − venda), antes da ordem mínima
 
 
 def _limitar(valor: float, minimo: float, maximo: float) -> float:
@@ -46,26 +62,74 @@ def calcular_delta(valor_justo: float, preco: float) -> float:
     return (valor_justo - preco) / valor_justo
 
 
-def decidir_acao(delta: float, momentum: float, z_score: float, caixa: float, saldo_cripto: float, p: Parametros) -> Decisao:
+def faixa_exposicao(preco: float, media: float, p: Parametros) -> tuple[float, float]:
+    """Metade de cima da faixa com o preço acima da média de tendência; metade de baixo abaixo dela."""
+    if p.media_tendencia <= 0 or media is None or not math.isfinite(media):
+        return p.exposicao_min, p.exposicao_max
+    meio = (p.exposicao_min + p.exposicao_max) / 2
+    return (meio, p.exposicao_max) if preco >= media else (p.exposicao_min, meio)
+
+
+def exposicao_alvo(valor_justo: float, preco: float, media: float, z_score: float, p: Parametros) -> tuple[float, bool]:
+    """(alvo, saturado)."""
+    piso, teto = faixa_exposicao(preco, media, p)
     if z_score >= p.z_limite:
-        return Decisao(SATURACAO, frac_venda=p.max_venda if saldo_cripto > 0 else 0.0)
+        return piso, True
+    centro = (piso + teto) / 2
+    return _limitar(centro + (p.risco / 2) * math.log(valor_justo / preco), piso, teto), False
 
-    if delta > p.limiar_compra:
-        modulador = _limitar(1 - momentum * p.sensibilidade, 0.2, 2.0)
-        fracao = min(p.max_compra, delta * (p.risco / 2) * modulador)
-        return Decisao(COMPRA, frac_compra=fracao if caixa > p.caixa_minimo else 0.0)
 
-    if delta <= p.limiar_venda:
-        modulador = _limitar(1 + momentum * p.sensibilidade, 0.2, 2.0)
-        fracao = min(p.max_venda, abs(delta) * (p.risco / 2) * modulador)
-        return Decisao(VENDA, frac_venda=fracao if saldo_cripto > 0 else 0.0)
+def decidir_acao(
+    valor_justo: float,
+    preco: float,
+    media: float,
+    momentum: float,
+    z_score: float,
+    caixa: float,
+    saldo_cripto: float,
+    p: Parametros,
+) -> Decisao:
+    total = caixa + saldo_cripto * preco
+    alvo, saturado = exposicao_alvo(valor_justo, preco, media, z_score, p)
+    if total <= 0:
+        return Decisao(MANTER, alvo=alvo)
+    atual = saldo_cripto * preco / total
+    distancia = alvo - atual
+    if saturado and distancia > 0:  # preço esticado: nunca compra
+        return Decisao(SATURACAO, alvo=alvo, exposicao=atual)
+    if distancia > 0:  # compra: freia se o preço vem caindo
+        freio = _limitar(1 + momentum * p.sensibilidade, 0.0, 1.0)
+    else:  # venda: freia se o preço vem subindo
+        freio = _limitar(1 - momentum * p.sensibilidade, 0.0, 1.0)
+    valor = p.velocidade * freio * distancia * total
 
-    return Decisao(DCA, frac_compra=p.dca_passivo if caixa > p.caixa_minimo else 0.0)
+    if valor >= p.ordem_minima and caixa >= p.ordem_minima:
+        return Decisao(COMPRA, frac_compra=min(valor, caixa) / caixa, alvo=alvo, exposicao=atual, valor_desejado=valor)
+    if valor <= -p.ordem_minima and saldo_cripto > 0:
+        frac = min(-valor / preco, saldo_cripto) / saldo_cripto
+        return Decisao(SATURACAO if saturado else VENDA, frac_venda=frac, alvo=alvo, exposicao=atual, valor_desejado=valor)
+    return Decisao(SATURACAO if saturado else MANTER, alvo=alvo, exposicao=atual, valor_desejado=valor)
 
 
 def calcular_momentum(precos: pd.Series, janela: int) -> np.ndarray:
     """Variação percentual em `janela` dias (só usa o passado)."""
-    return precos.pct_change(periods=janela).fillna(0.0).to_numpy(dtype=float)
+    return pd.Series(precos).pct_change(periods=janela).fillna(0.0).to_numpy(dtype=float)
+
+
+def calcular_media(precos: pd.Series, dias: int) -> np.ndarray:
+    """Média móvel de `dias` dias (NaN até haver dias suficientes; 0 = sem filtro)."""
+    if dias <= 0:
+        return np.full(len(precos), np.nan)
+    return pd.Series(precos).rolling(window=dias, min_periods=dias).mean().to_numpy(dtype=float)
+
+
+def indicadores(historico: pd.Series, indice, janela: int, media: int) -> tuple[np.ndarray, np.ndarray]:
+    """Momentum e média de tendência calculados sobre todo o histórico de preços (para
+    que o começo de uma janela já tenha a média de 200 dias) e alinhados ao `indice`."""
+    h = pd.Series(historico)
+    mom = pd.Series(calcular_momentum(h, janela), index=h.index).reindex(indice).fillna(0.0).to_numpy()
+    med = pd.Series(calcular_media(h, media), index=h.index).reindex(indice).to_numpy()
+    return mom, med
 
 
 def chaves_mes(datas: pd.DatetimeIndex | pd.Series) -> np.ndarray:
@@ -89,6 +153,7 @@ def simular_estrategia(
     valores_justos: Sequence[float],
     z_scores: Sequence[float],
     momentum: Sequence[float],
+    medias: Sequence[float],
     meses: Sequence[int],
     p: Parametros,
     capital_inicial: float,
@@ -96,10 +161,13 @@ def simular_estrategia(
     aporte_mensal: float,
     taxa: float,
 ) -> ResultadoSimulacao:
+    """`momentum` e `medias` vêm calculados sobre a série inteira (só olham o passado),
+    para que um trecho simulado use o mesmo histórico que teria ao vivo."""
     precos = np.asarray(precos, dtype=float).tolist()
     justos = np.asarray(valores_justos, dtype=float).tolist()
     zs = np.asarray(z_scores, dtype=float).tolist()
     moms = np.asarray(momentum, dtype=float).tolist()
+    meds = np.asarray(medias, dtype=float).tolist()
     meses = np.asarray(meses).tolist()
     n = len(precos)
 
@@ -116,7 +184,7 @@ def simular_estrategia(
             fluxos[i] = aporte_mensal
             mes_anterior = meses[i]
 
-        decisao = decidir_acao(calcular_delta(justos[i], preco), moms[i], zs[i], caixa, cripto, p)
+        decisao = decidir_acao(justos[i], preco, meds[i], moms[i], zs[i], caixa, cripto, p)
         if decisao.frac_venda > 0:
             quantidade = cripto * decisao.frac_venda
             caixa += quantidade * preco * (1 - taxa)

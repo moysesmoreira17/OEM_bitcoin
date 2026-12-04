@@ -57,12 +57,17 @@ if not st.session_state.autenticado:
 # ==========================================
 # 1. MEMÓRIA DE SESSÃO DA ESTRATÉGIA
 # ==========================================
-if 'opt_risco' not in st.session_state: st.session_state.opt_risco = 3.0
-if 'opt_janela' not in st.session_state: st.session_state.opt_janela = 14
-if 'opt_sens' not in st.session_state: st.session_state.opt_sens = 5.0
-if 'opt_buy' not in st.session_state: st.session_state.opt_buy = 90
-if 'opt_sell' not in st.session_state: st.session_state.opt_sell = 10
-if 'opt_zscore' not in st.session_state: st.session_state.opt_zscore = 4.0
+PADROES = Parametros()
+for chave, valor in {
+    "opt_risco": PADROES.risco,
+    "opt_janela": PADROES.janela_momentum,
+    "opt_sens": PADROES.sensibilidade,
+    "opt_media": PADROES.media_tendencia,
+    "opt_vel": int(round(PADROES.velocidade * 100)),
+    "opt_zscore": PADROES.z_limite,
+}.items():
+    if chave not in st.session_state:
+        st.session_state[chave] = valor
 
 FRED_API_KEY = st.secrets.get("FRED_API_KEY")
 
@@ -82,27 +87,51 @@ ABAS = {
 aba_selecionada = st.sidebar.radio("Modo", list(ABAS))
 meses = st.sidebar.slider("Janela Histórica (Meses)", 1, 120, 48, step=1)
 
-risco = st.sidebar.slider("Agressividade Dinâmica Base", 1.0, 5.0, float(st.session_state.opt_risco), step=0.5)
-
 st.sidebar.markdown("---")
 st.sidebar.subheader(f"💼 Seu Portfólio Live ({ticker_curto})")
 caixa = st.sidebar.number_input("Saldo em Caixa (BRL)", min_value=0.0, value=100.0, step=50.0)
 saldo_cripto = st.sidebar.number_input(f"Saldo em {ticker_curto}", min_value=0.0, value=0.0, step=0.01, format="%.4f")
 
 st.sidebar.markdown("---")
-st.sidebar.subheader("🛡️ Limites de Execução")
-max_buy_pct = st.sidebar.slider("Teto de Compra (% Máx)", 1, 100, int(st.session_state.opt_buy)) / 100.0
-max_sell_pct = st.sidebar.slider("Teto de Venda (% Máx)", 1, 100, int(st.session_state.opt_sell)) / 100.0
+st.sidebar.subheader("🎯 Exposição-Alvo")
+faixa = st.sidebar.slider(
+    f"Faixa de exposição em {ticker_curto} (%)", 0, 100, (0, 100), step=5,
+    help="Fração do patrimônio (caixa + cripto) que fica em cripto. Com o preço acima da média de tendência, "
+    "o alvo fica na metade de cima da faixa; abaixo dela, na metade de baixo.",
+)
+media_tendencia = st.sidebar.slider(
+    "Média de Tendência (Dias)", 0, 365, int(st.session_state.opt_media), step=10,
+    help="Média móvel do preço que define a metade da faixa. 0 desliga o filtro de tendência.",
+)
+risco = st.sidebar.slider(
+    "Agressividade (peso do valor justo)", 0.0, 5.0, float(st.session_state.opt_risco), step=0.5,
+    help="Quanto o desconto frente ao valor justo move o alvo dentro da metade da faixa: "
+    "alvo = centro + agressividade/2 × log(justo/preço). 0 ignora o valor justo.",
+)
+velocidade = st.sidebar.slider(
+    "Velocidade (% do caminho por dia)", 1, 100, int(st.session_state.opt_vel),
+    help="A cada dia a ordem cobre só essa fração da distância até o alvo, nos dois sentidos.",
+) / 100.0
 
-st.sidebar.subheader("⏱️ Radares de Saturação")
+st.sidebar.subheader("⏱️ Freios")
 janela_cin = st.sidebar.slider("Janela Momentum (Dias)", 1, 30, int(st.session_state.opt_janela))
-sensibilidade = st.sidebar.slider("Força do Modulador", 1.0, 10.0, float(st.session_state.opt_sens), step=0.5)
+sensibilidade = st.sidebar.slider(
+    "Freio de Momentum", 0.0, 10.0, float(st.session_state.opt_sens), step=0.5,
+    help="Desacelera compras quando o preço vem caindo e vendas quando vem subindo. Nunca acelera. 0 desliga.",
+)
 z_score_limite = st.sidebar.slider(
     "Limite Crítico do Z-Score de Preço", 2.0, 8.0, float(st.session_state.opt_zscore), step=0.5,
-    help="Distância do log do preço até a sua média de 365 dias, em desvios-padrão. Não é o MVRV on-chain.",
+    help="Distância do log do preço até a sua média de 365 dias, em desvios-padrão. No limite, o alvo vai "
+    "para o piso da faixa. Não é o MVRV on-chain.",
 )
 
 st.sidebar.subheader("🧮 Modelo")
+usa_nasdaq = st.sidebar.checkbox(
+    "Incluir Nasdaq 100 no valor justo",
+    value=False,
+    help="Deixa o valor justo mais colado ao preço (correlação maior em todos os horizontes), mas nos testes "
+    "de 2021 a 2026 o desconto passou a apontar na direção errada e a estratégia piorou.",
+)
 st.sidebar.caption(
     f"Os coeficientes do valor justo do {ticker_curto} são estimados toda semana só com as semanas "
     "anteriores (sem olhar o futuro). Nenhum é escolhido à mão."
@@ -117,10 +146,12 @@ st.sidebar.caption(telas.AVISO_LEGAL)
 parametros = Parametros(
     risco=risco,
     sensibilidade=sensibilidade,
-    max_compra=max_buy_pct,
-    max_venda=max_sell_pct,
-    z_limite=z_score_limite,
     janela_momentum=janela_cin,
+    z_limite=z_score_limite,
+    exposicao_min=faixa[0] / 100.0,
+    exposicao_max=faixa[1] / 100.0,
+    media_tendencia=media_tendencia,
+    velocidade=velocidade,
 )
 
 # ==========================================
@@ -144,7 +175,10 @@ if base is None:
 if falhas_opcionais:
     st.warning(f"⚠️ Fontes opcionais indisponíveis (algumas correlações e gráficos ficam de fora): {', '.join(falhas_opcionais)}")
 
-df_completo = carregamento.calcular_oem(base, ativo.nome)
+if usa_nasdaq and "NDX" not in base:
+    st.warning("⚠️ Nasdaq 100 indisponível agora: o valor justo foi calculado sem ela.")
+    usa_nasdaq = False
+df_completo = carregamento.calcular_oem(base, ativo.nome, usa_nasdaq)
 inicio_janela = pd.Timestamp.now().normalize() - relativedelta(months=meses)
 df_janela = modelo.recortar_janela(df_completo, inicio_janela)
 

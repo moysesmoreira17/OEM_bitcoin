@@ -149,3 +149,10 @@ def test_login_aceita_so_usuarios(fontes_simuladas, segredos):
     # A chave da FRED não serve como usuário/senha.
     assert not _tentar_login(segredos, "FRED_API_KEY", "chave-fred").session_state["autenticado"]
     assert not _tentar_login(segredos, "admin", "").session_state["autenticado"]
+
+
+def test_opcao_nasdaq_no_valor_justo(fontes_simuladas):
+    at = _app().run()
+    [c for c in at.sidebar.checkbox if "Nasdaq" in c.label][0].check().run()
+    assert not at.exception and not at.error
+    assert any("elasticidade ao Nasdaq" in c.value for c in at.caption)
