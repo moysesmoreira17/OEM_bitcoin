@@ -10,7 +10,6 @@ Regras adotadas:
 from __future__ import annotations
 
 import logging
-import math
 import time
 from dataclasses import dataclass
 from typing import Callable
@@ -26,7 +25,8 @@ log = logging.getLogger(__name__)
 URL_FRED = "https://api.stlouisfed.org/fred/series/observations"
 URL_BINANCE_KLINES = "https://data-api.binance.vision/api/v3/klines"
 URL_BINANCE_PRECO = "https://data-api.binance.vision/api/v3/ticker/price"
-URL_DIFICULDADE = "https://api.blockchain.info/charts/difficulty"
+URL_COINMETRICS = "https://community-api.coinmetrics.io/v4/timeseries/asset-metrics"
+URL_STABLECOINS = "https://stablecoins.llama.fi/stablecoincharts/all"
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -150,20 +150,40 @@ def buscar_klines_binance(simbolo: str, inicio: str, fim: pd.Timestamp | None = 
     )
 
 
-def buscar_dificuldade(inicio: str) -> pd.Series:
-    """Dificuldade de mineração do Bitcoin, em trilhões (T)."""
-    meses = math.ceil((pd.Timestamp.now() - pd.Timestamp(inicio)).days / 30.44) + 1
-    dados = _get_json(
-        URL_DIFICULDADE,
-        {"timespan": f"{meses}months", "format": "json", "sampled": "true"},
-        "Blockchain.com dificuldade",
-    )
-    pontos = dados.get("values", []) if isinstance(dados, dict) else []
-    if not pontos:
-        raise ErroFonteDados("Blockchain.com dificuldade: nenhum ponto")
-    return _serie_limpa(
-        [float(p["y"]) / 1e12 for p in pontos], segundos_para_dias_utc([p["x"] for p in pontos]), "Diff"
-    )
+def buscar_coinmetrics(ativo: str, metrica: str, inicio: str) -> pd.Series:
+    """Série diária gratuita da Coin Metrics (Community API), paginada."""
+    params = {
+        "assets": ativo, "metrics": metrica, "frequency": "1d", "page_size": 10000,
+        "start_time": inicio, "paging_from": "start",
+    }
+    nome = f"Coin Metrics {ativo.upper()} {metrica}"
+    url, linhas = URL_COINMETRICS, []
+    for _ in range(10):  # no máximo 100 mil dias
+        dados = _get_json(url, params, nome)
+        lote = dados.get("data", []) if isinstance(dados, dict) else []
+        linhas.extend(lote)
+        url = dados.get("next_page_url") if isinstance(dados, dict) else None
+        params = {}
+        if not url or not lote:
+            break
+    valores = pd.to_numeric([l.get(metrica) for l in linhas], errors="coerce")
+    serie = _serie_limpa(valores, pd.to_datetime([l["time"] for l in linhas], utc=True), metrica)
+    if serie.empty:
+        raise ErroFonteDados(f"{nome}: nenhum dado")
+    return serie
+
+
+def buscar_stablecoins(inicio: str) -> pd.Series:
+    """Oferta total de stablecoins atreladas ao dólar (DefiLlama), em US$ bilhões."""
+    dados = _get_json(URL_STABLECOINS, {}, "DefiLlama stablecoins")
+    if not isinstance(dados, list) or not dados:
+        raise ErroFonteDados("DefiLlama stablecoins: nenhum dado")
+    valores = [float(p.get("totalCirculatingUSD", {}).get("peggedUSD", float("nan"))) / 1e9 for p in dados]
+    serie = _serie_limpa(valores, segundos_para_dias_utc([int(p["date"]) for p in dados]), "Stablecoins")
+    serie = serie[(serie > 0.1) & (serie.index >= pd.Timestamp(inicio))]  # descarta zeros do começo da série
+    if serie.empty:
+        raise ErroFonteDados("DefiLlama stablecoins: só valores vazios")
+    return serie
 
 
 def buscar_yahoo(ticker: str, inicio: str, nome: str, tentativas: int = 3) -> pd.Series:
@@ -215,45 +235,70 @@ TICKERS_YAHOO = {"DXY": "DX-Y.NYB", "BRL": "BRL=X", "NDX": "^NDX", "USD_CNY": "C
 
 
 def fontes_para(ativo: ParametrosAtivo) -> list[Fonte]:
-    fontes = [
+    """Obrigatórias: o que o valor justo e o painel em reais precisam. As demais só
+    alimentam o radar de fatores e os gráficos; se falharem, o painel segue sem elas."""
+    return [
         Fonte("Preco", f"Binance {ativo.simbolo_binance}", True),
-        Fonte("Juro", "FRED juro real (DFII10)", True),
-        Fonte("M2", "FRED M2 (WM2NS)", True),
-        Fonte("DXY", "Yahoo DXY", True),
+        Fonte("PrecoCM", f"Coin Metrics preço histórico ({ativo.ticker})", True),
+        Fonte("MVRV", f"Coin Metrics MVRV ({ativo.ticker})", True),
         Fonte("BRL", "Yahoo USD/BRL", True),
+        Fonte("DXY", "Yahoo DXY", False),
         Fonte("NDX", "Yahoo Nasdaq 100", False),
         Fonte("USD_CNY", "Yahoo USD/CNY", False),
+        Fonte("Juro", "FRED juro real (DFII10)", False),
+        Fonte("M2", "FRED M2 (WM2NS)", False),
+        Fonte("Stablecoins", "DefiLlama stablecoins", False),
     ]
-    if ativo.usa_dificuldade:
-        fontes.append(Fonte("Diff", "Blockchain.com dificuldade", True))
-    return fontes
 
 
-def buscar_fonte(coluna: str, simbolo: str | None, inicio: str, api_key_fred: str | None) -> pd.Series:
+COLUNAS_OBRIGATORIAS = ("Preco", "PrecoCM", "MVRV", "BRL")
+
+
+def buscar_fonte(coluna: str, simbolo: str | None, inicio: str, api_key_fred: str | None, ativo_cm: str | None = None) -> pd.Series:
     """Busca uma coluna da base, já com a defasagem de publicação aplicada."""
     if coluna == "Preco":
         return buscar_klines_binance(simbolo, inicio)
+    if coluna == "PrecoCM":
+        return buscar_coinmetrics(ativo_cm, "PriceUSD", inicio)
+    if coluna == "MVRV":
+        return aplicar_defasagem(buscar_coinmetrics(ativo_cm, "CapMVRVCur", inicio), config.DEFASAGEM_ONCHAIN_DIAS)
     if coluna == "Juro":
         return aplicar_defasagem(buscar_fred("DFII10", api_key_fred, inicio), config.DEFASAGEM_JURO_DIAS)
     if coluna == "M2":
         return aplicar_defasagem(buscar_fred("WM2NS", api_key_fred, inicio), config.DEFASAGEM_M2_DIAS)
-    if coluna == "Diff":
-        return buscar_dificuldade(inicio)
+    if coluna == "Stablecoins":
+        return buscar_stablecoins(inicio)
     if coluna in TICKERS_YAHOO:
         return buscar_yahoo(TICKERS_YAHOO[coluna], inicio, coluna)
     raise ValueError(f"Coluna desconhecida: {coluna}")
 
 
-def combinar_fontes(series: dict[str, pd.Series]) -> pd.DataFrame:
+def combinar_fontes(series: dict[str, pd.Series], obrigatorias=COLUNAS_OBRIGATORIAS) -> pd.DataFrame:
     """Uma linha por dia com preço; as demais séries entram com o último valor
-    já conhecido naquele dia (forward-fill)."""
+    já conhecido naquele dia (forward-fill).
+
+    O preço diário vem da Binance; antes de a Binance listar o par, vale o preço
+    histórico da Coin Metrics. O preço realizado (custo médio on-chain) é o preço
+    da Coin Metrics dividido pelo MVRV, os dois da mesma fonte."""
+    series = dict(series)
+    if "PrecoCM" in series:
+        preco_cm = series["PrecoCM"]
+        if "MVRV" in series:
+            realizado = (preco_cm / series["MVRV"].reindex(preco_cm.index)).dropna()
+            # O MVRV chega com defasagem: o preço realizado só vale a partir do mesmo dia que ele.
+            realizado.index = realizado.index + pd.Timedelta(days=config.DEFASAGEM_ONCHAIN_DIAS)
+            series["Realizado"] = realizado.rename("Realizado")
+        binance = series.get("Preco", pd.Series(dtype=float))
+        inicio_binance = binance.index.min() if len(binance) else preco_cm.index.max() + pd.Timedelta(days=1)
+        series["Preco"] = pd.concat([preco_cm[preco_cm.index < inicio_binance], binance]).sort_index()
     preco = series["Preco"]
-    base = pd.concat([s.rename(nome) for nome, s in series.items()], axis=1).sort_index().ffill()
+    base = pd.concat([s.rename(nome) for nome, s in series.items()], axis=1, sort=True).ffill()
     base = base.loc[base.index.isin(preco.index)]
-    return base.dropna()  # descarta o início, antes de todas as séries terem dados
+    exigidas = [c for c in (*obrigatorias, "Realizado") if c in base]
+    return base.dropna(subset=exigidas)  # descarta o começo, antes de as séries obrigatórias terem dados
 
 
-BuscadorFonte = Callable[[str, "str | None", str, "str | None"], pd.Series]  # (coluna, símbolo, início, chave FRED)
+BuscadorFonte = Callable[..., pd.Series]  # (coluna, símbolo, início, chave FRED, ativo Coin Metrics)
 
 
 def carregar_base(
@@ -275,7 +320,7 @@ def carregar_base(
         simbolo = ativo.simbolo_binance if fonte.coluna == "Preco" else None
         chave = api_key_fred if fonte.coluna in ("Juro", "M2") else None
         try:
-            series[fonte.coluna] = buscar(fonte.coluna, simbolo, inicio, chave)
+            series[fonte.coluna] = buscar(fonte.coluna, simbolo, inicio, chave, ativo.ativo_coinmetrics)
         except ErroFonteDados as erro:
             (falhas_obrigatorias if fonte.obrigatoria else falhas_opcionais).append(str(erro))
     if falhas_obrigatorias:

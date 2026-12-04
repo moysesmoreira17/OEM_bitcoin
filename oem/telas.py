@@ -28,6 +28,7 @@ class Contexto:
     params: Parametros
     caixa: float
     saldo_cripto: float
+    peso_onchain: float = 0.5
 
 
 def _pct(valor: float, casas: int = 1) -> str:
@@ -85,6 +86,88 @@ def _descrever_decisao(decisao: estrategia.Decisao, ctx: Contexto, preco_brl: fl
     return "🔵 MANTER", "#00BFFF", f"Nenhuma ordem hoje: {motivo}. {caminho} Faltaria {sentido} ~R$ {abs(falta):,.2f} para chegar ao alvo."
 
 
+HORIZONTES = [(1, "1 semana"), (4, "1 mês"), (13, "3 meses"), (52, "1 ano"), (104, "2 anos"), (208, "4 anos")]
+
+
+def _brl(valor: float) -> str:
+    return "—" if valor is None or not np.isfinite(valor) else f"R$ {valor:,.0f}"
+
+
+def _tabela_correlacoes(df: pd.DataFrame, tk: str) -> pd.DataFrame:
+    df = df.assign(
+        Onchain_BRL=df["Justo_Onchain_USD"] * df["BRL"], Adocao_BRL=df["Justo_Adocao_USD"] * df["BRL"]
+    )
+    linhas = {}
+    for rotulo, coluna in (("Valor justo OEM", "OEM"), ("Componente on-chain", "Onchain_BRL"), ("Componente adoção", "Adocao_BRL")):
+        linhas[rotulo] = {nome: _num(metricas.correlacao_retornos(df, "Mercado", coluna, semanas)) for semanas, nome in HORIZONTES}
+    return pd.DataFrame(linhas).T
+
+
+def _radar_fatores(df: pd.DataFrame) -> pd.DataFrame:
+    """Variação recente de cada fator e correlação dos retornos com o preço (na janela)."""
+    fatores = [
+        ("Preço realizado (custo médio on-chain)", "Realizado", "pct"),
+        ("Oferta de stablecoins", "Stablecoins", "pct"),
+        ("Nasdaq 100", "NDX", "pct"),
+        ("Dólar fraco (1/DXY)", "1_DXY", "pct"),
+        ("M2 dos EUA", "M2", "pct"),
+        ("Juro real de 10 anos (EUA)", "Juro", "pp"),
+    ]
+    linhas = []
+    for rotulo, coluna, unidade in fatores:
+        if coluna not in df or df[coluna].dropna().empty:
+            continue
+        serie = df[coluna].dropna()
+        passado = serie[serie.index <= serie.index[-1] - pd.Timedelta(days=91)]
+        if passado.empty:
+            variacao = "—"
+        elif unidade == "pp":
+            variacao = f"{serie.iloc[-1] - passado.iloc[-1]:+.2f} p.p."
+        else:
+            variacao = f"{(serie.iloc[-1] / passado.iloc[-1] - 1) * 100:+.1f}%"
+        if unidade == "pp":  # juro: correlação com a variação em p.p., não em log
+            semanal = df[["Mercado", coluna]].resample("W-FRI").last()
+            correl = {
+                nome: _num(np.log(semanal["Mercado"]).diff(h).corr(semanal[coluna].diff(h)))
+                for h, nome in ((13, "Corr. 3 meses"), (52, "Corr. 1 ano"))
+            }
+        else:
+            correl = {
+                nome: _num(metricas.correlacao_retornos(df, "Mercado", coluna, h))
+                for h, nome in ((13, "Corr. 3 meses"), (52, "Corr. 1 ano"))
+            }
+        linhas.append({"Fator": rotulo, "Últimos 3 meses": variacao, **correl})
+    return pd.DataFrame(linhas).set_index("Fator") if linhas else pd.DataFrame()
+
+
+def _grafico_valor(df: pd.DataFrame, tk: str, titulo: str, log: bool, com_zscore: bool, p: Parametros | None = None):
+    linhas = 2 if com_zscore else 1
+    fig = make_subplots(rows=linhas, cols=1, shared_xaxes=True, vertical_spacing=0.06,
+                        row_heights=[0.72, 0.28] if com_zscore else [1.0])
+    brl = df["BRL"]
+    fig.add_trace(go.Scatter(x=df.index, y=df["Adocao_Caro_USD"] * brl, name="Faixa da adoção (cara)",
+                             line=dict(color="rgba(247,147,26,0.25)", width=1)), row=1, col=1)
+    fig.add_trace(go.Scatter(x=df.index, y=df["Adocao_Barato_USD"] * brl, name="Faixa da adoção (barata)",
+                             line=dict(color="rgba(247,147,26,0.25)", width=1), fill="tonexty", fillcolor="rgba(247,147,26,0.07)"), row=1, col=1)
+    fig.add_trace(go.Scatter(x=df.index, y=df["Justo_Adocao_USD"] * brl, name="Adoção (lei de potência)",
+                             line=dict(color="#F7931A", width=1.5, dash="dash")), row=1, col=1)
+    fig.add_trace(go.Scatter(x=df.index, y=df["Justo_Onchain_USD"] * brl, name="On-chain",
+                             line=dict(color="#00BFFF", width=1.5, dash="dash")), row=1, col=1)
+    fig.add_trace(go.Scatter(x=df.index, y=df["Realizado"] * brl, name="Preço realizado (custo médio)",
+                             line=dict(color="#888888", width=1, dash="dot")), row=1, col=1)
+    fig.add_trace(go.Scatter(x=df.index, y=df["OEM"], name="Valor Justo OEM", line=dict(color="#FFD700", width=3)), row=1, col=1)
+    fig.add_trace(go.Scatter(x=df.index, y=df["Mercado"], name=f"Mercado {tk}", line=dict(color="white", width=1.5)), row=1, col=1)
+    if com_zscore:
+        fig.add_trace(go.Scatter(x=df.index, y=df["Z_Score"], fill="tozeroy", name="Z-Score de Preço", line=dict(color="#FF00FF")), row=2, col=1)
+        if p is not None:
+            fig.add_hline(y=p.z_limite, line_dash="dash", line_color="red", annotation_text="Limite Crítico", row=2, col=1)
+        fig.update_yaxes(title_text="Z-Score", row=2, col=1)
+    fig.update_yaxes(title_text=f"{tk} (R$)", type="log" if log else "linear", row=1, col=1)
+    fig.update_layout(template="plotly_dark", height=720 if com_zscore else 520, margin=dict(l=0, r=0, t=40, b=0),
+                      hovermode="x unified", title=titulo)
+    return fig
+
+
 def tela_monitoramento(ctx: Contexto) -> None:
     ativo, tk, p = ctx.ativo, ctx.ativo.ticker, ctx.params
     df = ctx.df.copy()
@@ -101,21 +184,13 @@ def tela_monitoramento(ctx: Contexto) -> None:
 
     preco_usd = live_ou_fechamento(carregamento.preco_live(ativo.simbolo_binance), "Preco", f"preço {tk}")
     brl = live_ou_fechamento(carregamento.yahoo_live("BRL"), "BRL", "USD/BRL")
-    dxy = live_ou_fechamento(carregamento.yahoo_live("DXY"), "DXY", "DXY")
     if sem_live:
         st.caption(f"ℹ️ Sem cotação ao vivo para {', '.join(sem_live)}; usando o último fechamento diário.")
-
-    oem_usd = modelo.oem_com_dxy_atual(float(df.at[ultimo, "OEM_USD"]), float(df.at[ultimo, "DXY"]), dxy)
-    df.loc[ultimo, ["Preco", "BRL", "DXY", "1_DXY", "OEM_USD"]] = [preco_usd, brl, dxy, 1 / dxy, oem_usd]
+    # O valor justo é diário (on-chain e coeficientes semanais): só o preço e o câmbio mudam ao vivo.
+    df.loc[ultimo, ["Preco", "BRL"]] = [preco_usd, brl]
     df.loc[ultimo, "Mercado"] = preco_usd * brl
-    df.loc[ultimo, "OEM"] = oem_usd * brl
-    for coluna, inversa in (("NDX", None), ("USD_CNY", "CNY_USD")):
-        if coluna in df:
-            valor = carregamento.yahoo_live(coluna)
-            if valor is not None:
-                df.loc[ultimo, coluna] = valor
-                if inversa:
-                    df.loc[ultimo, inversa] = 1 / valor
+    df.loc[ultimo, "OEM"] = df.at[ultimo, "OEM_USD"] * brl
+    df.loc[ultimo, "MVRV_Atual"] = preco_usd / df.at[ultimo, "Realizado"]
 
     u = df.loc[ultimo]
     historico = ctx.df_completo["Mercado"].copy()
@@ -130,6 +205,7 @@ def tela_monitoramento(ctx: Contexto) -> None:
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Preço Justo OEM (BRL)", f"R$ {u['OEM']:,.0f}")
+    c1.caption(f"{ctx.peso_onchain * 100:.0f}% on-chain · {(1 - ctx.peso_onchain) * 100:.0f}% adoção")
     c2.metric(f"Mercado {tk} (BRL)", f"R$ {u['Mercado']:,.0f}")
     # Sem seta de variação: o desconto não é uma alta nem uma queda do preço.
     if delta >= 0:
@@ -142,52 +218,54 @@ def tela_monitoramento(ctx: Contexto) -> None:
         st.markdown(f"<h4 style='text-align: center; color: {cor}; margin-bottom: 0px;'>{status}</h4>", unsafe_allow_html=True)
         st.markdown(f"<p style='text-align: center; font-size: 14px;'><b>Ação:</b> {recomendacao}</p>", unsafe_allow_html=True)
 
+    st.markdown("#### 🧩 Componentes do valor justo")
+    k1, k2, k3, k4 = st.columns(4)
+    onchain_brl, adocao_brl = u["Justo_Onchain_USD"] * brl, u["Justo_Adocao_USD"] * brl
+    k1.metric("On-chain (acompanha o mercado)", _brl(onchain_brl))
+    k1.caption(f"Preço {(u['Mercado'] / onchain_brl - 1) * 100:+.0f}% frente a ele")
+    k2.metric("Adoção (lei de potência)", _brl(adocao_brl))
+    k2.caption(f"Faixa histórica: {_brl(u['Adocao_Barato_USD'] * brl)} a {_brl(u['Adocao_Caro_USD'] * brl)}")
+    k3.metric("Preço realizado (custo médio)", _brl(u["Realizado"] * brl))
+    k3.caption(f"MVRV {u['MVRV_Atual']:.2f}: o detentor médio está {(u['MVRV_Atual'] - 1) * 100:+.0f}%")
     if p.media_tendencia > 0 and np.isfinite(media):
         lado = "acima" if u["Mercado"] >= media else "abaixo"
-        tendencia = f"Preço {lado} da média de {p.media_tendencia} dias (R$ {media:,.0f})"
+        k4.metric(f"Média de {p.media_tendencia} dias", _brl(media))
+        k4.caption(f"Preço {lado} da média: alvo na metade {'de cima' if lado == 'acima' else 'de baixo'} da faixa")
     else:
-        tendencia = "Filtro de tendência desligado"
-    st.caption(f"{tendencia} · coeficientes do valor justo (estimados só com semanas anteriores): {modelo.descrever_coeficientes(u)}")
-    st.markdown("---")
+        k4.metric("Filtro de tendência", "desligado")
+    st.caption(f"Coeficientes em vigor (estimados só com semanas anteriores): {modelo.descrever_coeficientes(u)}")
 
-    st.markdown(f"#### 🔗 {tk} vs Valor Justo: correlação dos retornos por horizonte ({ctx.meses} meses)")
-    horizontes = [(1, "1 semana"), (4, "1 mês"), (13, "3 meses"), (52, "1 ano")]
-    for coluna_st, (semanas, rotulo) in zip(st.columns(len(horizontes)), horizontes):
-        coluna_st.metric(rotulo, _num(metricas.correlacao_retornos(df, "Mercado", "OEM", semanas)))
+    st.plotly_chart(
+        _grafico_valor(df, tk, f"Janela de {ctx.meses} meses", log=ctx.meses > 48, com_zscore=True, p=p), width="stretch"
+    )
+
+    st.markdown(f"#### 🔗 Correlação dos retornos com o preço do {tk}, por horizonte ({ctx.meses} meses)")
+    st.dataframe(_tabela_correlacoes(df, tk), width="stretch")
     st.caption(
-        "Correlação entre as variações do preço e do valor justo em cada horizonte (retornos em log, semanas sobrepostas). "
-        "O valor justo é uma âncora lenta: perto de 1 na semana só se ele copiasse o preço, e aí o desconto não diria nada."
+        "Retornos em log, janelas sobrepostas, amostra semanal. Horizontes longos precisam de janelas longas "
+        "(\"—\" = poucos pontos). O componente on-chain acompanha mais o preço; o de adoção é a âncora lenta, "
+        "e o desconto frente a ele foi o que mais ajudou a prever o retorno seguinte nos testes."
     )
-    st.markdown(f"#### 🌐 {tk} vs fatores macro (retornos semanais)")
-    pares = [(f"{tk} vs Nasdaq", "NDX"), (f"{tk} vs 1/DXY", "1_DXY"), (f"{tk} vs Yuan", "CNY_USD")]
-    for coluna_st, (rotulo, coluna) in zip(st.columns(len(pares)), pares):
-        coluna_st.metric(rotulo, _num(metricas.correlacao_retornos_semanais(df, "Mercado", coluna)))
 
-    fig = make_subplots(
-        rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.06, row_heights=[0.5, 0.25, 0.25],
-        specs=[[{"secondary_y": True}], [{"secondary_y": True}], [{"secondary_y": True}]],
-    )
-    fig.add_trace(go.Scatter(x=df.index, y=df["OEM"], name="Valor Justo (R$)", line=dict(color="#F7931A", width=3)), row=1, col=1, secondary_y=False)
-    fig.add_trace(go.Scatter(x=df.index, y=df["Mercado"], name=f"Mercado {tk}", line=dict(color="white", width=1.5, dash="dash")), row=1, col=1, secondary_y=False)
-    if "NDX" in df:
-        fig.add_trace(go.Scatter(x=df.index, y=df["NDX"], name="Nasdaq 100", line=dict(color="#00FFFF", width=2)), row=1, col=1, secondary_y=True)
+    st.markdown("#### 🌐 Radar de fatores")
+    radar = _radar_fatores(df)
+    if radar.empty:
+        st.caption("Sem fatores disponíveis agora.")
+    else:
+        st.dataframe(radar, width="stretch")
+        st.caption(
+            "Correlação entre os retornos do fator e do preço na janela escolhida (para o juro, com a variação em p.p.). "
+            "Fatores de contexto: não entram no cálculo do valor justo."
+        )
 
-    fig.add_trace(go.Scatter(x=df.index, y=df["Z_Score"], fill="tozeroy", name="Z-Score de Preço", line=dict(color="#FF00FF")), row=2, col=1, secondary_y=False)
-    fig.add_hline(y=p.z_limite, line_dash="dash", line_color="red", annotation_text="Limite Crítico", row=2, col=1, secondary_y=False)
-    fig.add_hline(y=0, line_dash="solid", line_color="rgba(255, 255, 255, 0.3)", row=2, col=1, secondary_y=False)
-    fig.add_trace(go.Scatter(x=df.index, y=df["1_DXY"], name="1/DXY (Liquidez)", line=dict(color="#00BFFF", width=1, dash="dot"), opacity=0.4), row=2, col=1, secondary_y=True)
-
-    fig.add_trace(go.Scatter(x=df.index, y=df["BRL"], name="USD/BRL", line=dict(color="#00FF00", width=2)), row=3, col=1, secondary_y=False)
-    fig.add_trace(go.Scatter(x=df.index, y=df["Mercado"], name=f"Preço {tk} (BRL)", line=dict(color="white", width=1.5, dash="dot"), opacity=0.6), row=3, col=1, secondary_y=True)
-
-    fig.update_layout(template="plotly_dark", height=850, margin=dict(l=0, r=0, t=10, b=0), hovermode="x unified")
-    fig.update_yaxes(title_text=f"Preço {tk}", row=1, col=1, secondary_y=False)
-    fig.update_yaxes(title_text="Nasdaq 100", row=1, col=1, secondary_y=True, showgrid=False)
-    fig.update_yaxes(title_text="Z-Score de Preço", row=2, col=1, secondary_y=False)
-    fig.update_yaxes(title_text="1/DXY", row=2, col=1, secondary_y=True, showgrid=False)
-    fig.update_yaxes(title_text="Câmbio (R$)", row=3, col=1, secondary_y=False)
-    fig.update_yaxes(title_text=f"Preço {tk} (R$)", row=3, col=1, secondary_y=True, showgrid=False)
-    st.plotly_chart(fig, width="stretch")
+    completo = ctx.df_completo.dropna(subset=["OEM"])
+    if len(completo) > len(df):
+        st.markdown("#### 🔭 Visão de longo prazo")
+        st.plotly_chart(
+            _grafico_valor(completo, tk, f"Todo o histórico estimado (desde {completo.index[0]:%m/%Y}), escala log",
+                           log=True, com_zscore=False),
+            width="stretch",
+        )
 
 
 # ==========================================

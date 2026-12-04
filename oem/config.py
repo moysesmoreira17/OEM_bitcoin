@@ -4,22 +4,22 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
-# Quanto histórico buscar, no máximo. A busca é sempre feita a partir da mesma data
-# (e não a partir do slider de meses) para que o Z-Score e a estimação do modelo
-# não mudem quando você muda a janela exibida.
-MESES_MAXIMOS = 120
+# Quanto histórico buscar, no máximo (16 anos: o BTC tem dados on-chain desde 2010).
+# A busca é sempre feita a partir da mesma data (e não a partir do slider de meses)
+# para que a estimação do modelo não mude quando você muda a janela exibida.
+MESES_MAXIMOS = 192
 DIAS_AQUECIMENTO = 400  # dados extras antes da janela (média móvel de 365 dias etc.)
 
 # Defasagens de publicação: no backtest, um dado só pode ser usado a partir do dia
 # em que ele foi publicado, não a partir da data a que ele se refere.
-# DFII10 (juro real de 10 anos): sai no dia útil seguinte.
-DEFASAGEM_JURO_DIAS = 1
-# WM2NS (M2 semanal): o Fed publica o relatório H.6 uma vez por mês, então uma
-# semana pode levar de ~2 a ~7 semanas para aparecer. Usamos o pior caso.
-DEFASAGEM_M2_DIAS = 49
+DEFASAGEM_JURO_DIAS = 1  # DFII10 (juro real de 10 anos): sai no dia útil seguinte
+DEFASAGEM_M2_DIAS = 49  # WM2NS: o relatório H.6 sai uma vez por mês; usamos o pior caso
+DEFASAGEM_ONCHAIN_DIAS = 1  # Coin Metrics: o dado diário fecha no dia seguinte
 
 # Estimação do modelo: semanas de histórico antes da primeira estimativa.
 MIN_SEMANAS_ESTIMACAO = 104
+# Peso padrão do componente on-chain no valor justo (o resto vai para a adoção).
+PESO_ONCHAIN_PADRAO = 0.5
 
 
 @dataclass(frozen=True)
@@ -30,19 +30,12 @@ class ParametrosAtivo:
     nome: str
     ticker: str
     simbolo_binance: str
+    ativo_coinmetrics: str  # código do ativo na Coin Metrics (preço histórico e MVRV)
     data_genesis: datetime  # início da curva de adoção (lei de potência no tempo)
-    # Inclui a dificuldade de mineração como regressor. Desligado por padrão: a
-    # dificuldade segue o próprio preço (mineradores ligam máquinas quando dá lucro)
-    # e cresce com a eficiência dos ASICs, então ela torna o valor justo circular.
-    usa_dificuldade: bool = False
-    # Inclui o Nasdaq 100 como regressor (apetite a risco). Deixa o valor justo mais colado
-    # ao preço, mas nos testes de 2021 a 2026 o desconto passou a prever na direção errada.
-    usa_nasdaq: bool = False
-    # Limites dos coeficientes (o estimador não sai deles):
+    inicio_estimacao: datetime  # descarta os primeiros meses, de preço e on-chain ainda erráticos
     limites_adocao: tuple[float, float] = (0.0, 10.0)  # expoente da lei de potência no tempo
-    limites_juro: tuple[float, float] = (-0.6, 0.0)  # variação de log(valor) por p.p. de juro real
-    limites_dificuldade: tuple[float, float] = (0.0, 1.5)  # elasticidade à dificuldade
-    limites_nasdaq: tuple[float, float] = (0.0, 2.0)  # elasticidade ao Nasdaq 100
+    limites_realizado: tuple[float, float] = (0.0, 2.0)  # elasticidade ao preço realizado
+    limites_tempo_onchain: tuple[float, float] = (-5.0, 5.0)  # ajuste de tempo no componente on-chain
 
 
 ATIVOS: dict[str, ParametrosAtivo] = {
@@ -50,14 +43,18 @@ ATIVOS: dict[str, ParametrosAtivo] = {
         nome="Bitcoin (BTC)",
         ticker="BTC",
         simbolo_binance="BTCUSDT",
+        ativo_coinmetrics="btc",
         data_genesis=datetime(2009, 1, 3),
+        inicio_estimacao=datetime(2011, 1, 1),
     ),
-    # O Ethereum é Proof-of-Stake desde set/2022 (sem mineração) e não tem halving:
-    # o modelo é o mesmo do BTC, com a adoção contada desde o lançamento do ETH.
+    # O Ethereum é Proof-of-Stake desde set/2022 e não tem halving: o modelo é o mesmo,
+    # com a adoção contada desde o lançamento do ETH.
     "Ethereum (ETH)": ParametrosAtivo(
         nome="Ethereum (ETH)",
         ticker="ETH",
         simbolo_binance="ETHUSDT",
+        ativo_coinmetrics="eth",
         data_genesis=datetime(2015, 7, 30),
+        inicio_estimacao=datetime(2016, 1, 1),
     ),
 }

@@ -16,7 +16,7 @@ def fontes_simuladas(monkeypatch):
     series = series_sinteticas(inicio=hoje - pd.Timedelta(days=1599), dias=1600)
     falhar: set[str] = set()
 
-    def buscar(coluna, simbolo, inicio, chave):
+    def buscar(coluna, simbolo, inicio, chave, ativo_cm=None):
         if coluna in falhar:
             raise dados.ErroFonteDados(f"{coluna}: fora do ar")
         return series[coluna]
@@ -151,8 +151,14 @@ def test_login_aceita_so_usuarios(fontes_simuladas, segredos):
     assert not _tentar_login(segredos, "admin", "").session_state["autenticado"]
 
 
-def test_opcao_nasdaq_no_valor_justo(fontes_simuladas):
+def test_peso_do_on_chain_e_janela_longa(fontes_simuladas):
     at = _app().run()
-    [c for c in at.sidebar.checkbox if "Nasdaq" in c.label][0].check().run()
+    [s for s in at.sidebar.slider if "Peso do on-chain" in s.label][0].set_value(100).run()
     assert not at.exception and not at.error
-    assert any("elasticidade ao Nasdaq" in c.value for c in at.caption)
+    assert any("100% on-chain" in c.value for c in at.caption)
+    janela = [s for s in at.sidebar.slider if "Janela Histórica" in s.label][0]
+    assert janela.max == 192
+    janela.set_value(192).run()
+    assert not at.exception and not at.error
+    assert any("Componentes do valor justo" in m.value for m in at.markdown)
+    assert any("Radar de fatores" in m.value for m in at.markdown)

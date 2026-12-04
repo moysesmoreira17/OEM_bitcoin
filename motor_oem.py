@@ -35,6 +35,9 @@ def montar_tabela(df: pd.DataFrame, p: estrategia.Parametros, historico: pd.Seri
             "Data": df.index.strftime("%d/%m/%Y"),
             "Preco_OEM_USD": df["OEM_USD"].round(2),
             "Preco_Mercado_USD": df["Preco"].round(2),
+            "Justo_Onchain_USD": df["Justo_Onchain_USD"].round(2),
+            "Justo_Adocao_USD": df["Justo_Adocao_USD"].round(2),
+            "Preco_Realizado_USD": df["Realizado"].round(2),
             "Preco_OEM_BRL": df["OEM"].round(2),
             "Preco_Mercado_BRL": df["Mercado"].round(2),
             "Delta_%": ((df["OEM"] - df["Mercado"]) / df["OEM"] * 100).round(2),
@@ -60,6 +63,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--saida", default="Historico_OEM.xlsx", help="arquivo .xlsx ou .csv")
     parser.add_argument("--semanal", action="store_true", help="só as sextas-feiras")
     parser.add_argument("--grafico", help="salva um gráfico interativo .html")
+    parser.add_argument("--peso-onchain", type=float, default=config.PESO_ONCHAIN_PADRAO * 100,
+                        help="peso (0-100) do componente on-chain no valor justo (padrão: 50)")
     args = parser.parse_args(argv)
 
     ativo = ATIVOS_POR_TICKER[args.ativo]
@@ -75,7 +80,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[ERRO] {falha}", file=sys.stderr)
         return 1
 
-    completo = modelo.calcular_oem(base, ativo)
+    completo = modelo.calcular_oem(base, ativo, args.peso_onchain / 100)
     df = modelo.recortar_janela(completo, hoje - relativedelta(months=args.meses))
     tabela = montar_tabela(df, estrategia.Parametros(), completo["Mercado"])  # média de tendência com dados diários
     if args.semanal:

@@ -39,7 +39,10 @@ def montar_features(df: pd.DataFrame, memoria: int) -> pd.DataFrame:
     retornos = log_preco.diff()
     colunas = {f"ret_{k}": retornos.shift(k) for k in range(memoria)}
     colunas["z_score"] = df["Z_Score"]
-    colunas["dxy"] = np.log(df["DXY"]).diff(memoria)
+    if "DXY" in df:
+        colunas["dxy"] = np.log(df["DXY"]).diff(memoria)
+    if "MVRV_Atual" in df:
+        colunas["mvrv"] = np.log(df["MVRV_Atual"])
     if "NDX" in df:
         colunas["ndx"] = np.log(df["NDX"]).diff(memoria)
     return pd.DataFrame(colunas, index=df.index)

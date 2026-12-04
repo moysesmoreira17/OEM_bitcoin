@@ -5,7 +5,7 @@ import pandas as pd
 from dateutil.relativedelta import relativedelta
 
 from oem import carregamento, modelo, telas
-from oem.config import ATIVOS
+from oem.config import ATIVOS, MESES_MAXIMOS, PESO_ONCHAIN_PADRAO
 from oem.estrategia import Parametros
 
 # ==========================================
@@ -85,7 +85,11 @@ ABAS = {
     "🧠 IA Auto-Tuning (MLP Neural)": telas.tela_previsao,
 }
 aba_selecionada = st.sidebar.radio("Modo", list(ABAS))
-meses = st.sidebar.slider("Janela Histórica (Meses)", 1, 120, 48, step=1)
+meses = st.sidebar.slider(
+    "Janela Histórica (Meses)", 1, MESES_MAXIMOS, 48, step=1,
+    help="Até 16 anos. O valor justo começa quando o modelo já tem 2 anos de dados para ser estimado "
+    "(BTC: fim de 2012; ETH: início de 2018).",
+)
 
 st.sidebar.markdown("---")
 st.sidebar.subheader(f"💼 Seu Portfólio Live ({ticker_curto})")
@@ -126,12 +130,12 @@ z_score_limite = st.sidebar.slider(
 )
 
 st.sidebar.subheader("🧮 Modelo")
-usa_nasdaq = st.sidebar.checkbox(
-    "Incluir Nasdaq 100 no valor justo",
-    value=False,
-    help="Deixa o valor justo mais colado ao preço (correlação maior em todos os horizontes), mas nos testes "
-    "de 2021 a 2026 o desconto passou a apontar na direção errada e a estratégia piorou.",
-)
+peso_onchain = st.sidebar.slider(
+    "Peso do on-chain no valor justo (%)", 0, 100, int(round(PESO_ONCHAIN_PADRAO * 100)), step=5,
+    help="Valor justo = média (geométrica) entre o componente on-chain (preço realizado, acompanha o mercado) "
+    "e o de adoção (lei de potência, âncora lenta). Mais on-chain: mais correlação com o preço. "
+    "Mais adoção: desconto mais útil como sinal (nos testes de 2013 a 2026).",
+) / 100.0
 st.sidebar.caption(
     f"Os coeficientes do valor justo do {ticker_curto} são estimados toda semana só com as semanas "
     "anteriores (sem olhar o futuro). Nenhum é escolhido à mão."
@@ -175,10 +179,7 @@ if base is None:
 if falhas_opcionais:
     st.warning(f"⚠️ Fontes opcionais indisponíveis (algumas correlações e gráficos ficam de fora): {', '.join(falhas_opcionais)}")
 
-if usa_nasdaq and "NDX" not in base:
-    st.warning("⚠️ Nasdaq 100 indisponível agora: o valor justo foi calculado sem ela.")
-    usa_nasdaq = False
-df_completo = carregamento.calcular_oem(base, ativo.nome, usa_nasdaq)
+df_completo = modelo.aplicar_peso(carregamento.estimar_componentes(base, ativo.nome), peso_onchain)
 inicio_janela = pd.Timestamp.now().normalize() - relativedelta(months=meses)
 df_janela = modelo.recortar_janela(df_completo, inicio_janela)
 
@@ -196,6 +197,7 @@ contexto = telas.Contexto(
     params=parametros,
     caixa=caixa,
     saldo_cripto=saldo_cripto,
+    peso_onchain=peso_onchain,
 )
 ABAS[aba_selecionada](contexto)
 st.caption(telas.AVISO_LEGAL)

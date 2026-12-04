@@ -9,7 +9,6 @@ usuário clica em "Tentar novamente").
 from __future__ import annotations
 
 import time
-from dataclasses import replace
 from typing import Callable, TypeVar
 
 import pandas as pd
@@ -43,13 +42,16 @@ def limpar_falhas() -> None:
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def _buscar_fonte_em_cache(coluna: str, simbolo: str | None, inicio: str, api_key_fred: str | None) -> pd.Series:
-    return dados.buscar_fonte(coluna, simbolo, inicio, api_key_fred)
+def _buscar_fonte_em_cache(coluna: str, simbolo: str | None, inicio: str, api_key_fred: str | None, ativo_cm: str | None) -> pd.Series:
+    return dados.buscar_fonte(coluna, simbolo, inicio, api_key_fred, ativo_cm)
 
 
-def _buscar_fonte(coluna: str, simbolo: str | None, inicio: str, api_key_fred: str | None) -> pd.Series:
+def _buscar_fonte(coluna: str, simbolo: str | None, inicio: str, api_key_fred: str | None, ativo_cm: str | None = None) -> pd.Series:
+    # Fontes que não dependem do ativo (câmbio, macro) são compartilhadas entre BTC e ETH.
+    ativo_cm = ativo_cm if coluna in ("PrecoCM", "MVRV") else None
     return _com_pausa_apos_falha(
-        ("historico", coluna, simbolo, inicio), lambda: _buscar_fonte_em_cache(coluna, simbolo, inicio, api_key_fred)
+        ("historico", coluna, simbolo, inicio, ativo_cm),
+        lambda: _buscar_fonte_em_cache(coluna, simbolo, inicio, api_key_fred, ativo_cm),
     )
 
 
@@ -65,9 +67,10 @@ def carregar_base(ativo: ParametrosAtivo, api_key_fred: str | None):
 
 
 @st.cache_data(ttl=3600, show_spinner=False, max_entries=8)
-def calcular_oem(base: pd.DataFrame, nome_ativo: str, usa_nasdaq: bool = False) -> pd.DataFrame:
-    """Modelo estimado em cache: só refaz a estimação quando os dados mudam."""
-    return modelo.calcular_oem(base, replace(config.ATIVOS[nome_ativo], usa_nasdaq=usa_nasdaq))
+def estimar_componentes(base: pd.DataFrame, nome_ativo: str) -> pd.DataFrame:
+    """Componentes do valor justo estimados em cache: só refaz a estimação quando os
+    dados mudam. O peso entre eles é aplicado depois (mudar o peso é instantâneo)."""
+    return modelo.estimar_componentes(base, config.ATIVOS[nome_ativo])
 
 
 @st.cache_data(ttl=60, show_spinner=False)

@@ -1,8 +1,8 @@
 # Terminal Quantitativo OEM
 
 Painel em Streamlit que estima um **valor justo** para Bitcoin e Ethereum a partir de
-variáveis macro (liquidez M2, juro real, DXY) e de uma curva de adoção, e transforma a
-distância entre preço e valor justo em sinais de compra e venda.
+dois componentes estimados com os dados (on-chain e adoção), mostra o histórico de até
+16 anos e transforma a distância entre preço e valor justo em uma exposição-alvo.
 
 > ⚠️ Ferramenta de estudo. Backtests e projeções usam dados passados e não garantem
 > resultados futuros. Nada aqui é recomendação de investimento.
@@ -15,8 +15,9 @@ streamlit run app_oem.py
 ```
 
 O app lê os segredos do Streamlit (`.streamlit/secrets.toml` localmente, ou o painel
-*Secrets* no Streamlit Cloud). Ele precisa de `FRED_API_KEY` (chave gratuita em
-<https://fred.stlouisfed.org/docs/api/api_key.html>) e dos usuários do login:
+*Secrets* no Streamlit Cloud): os usuários do login e, opcionalmente, `FRED_API_KEY`
+(chave gratuita em <https://fred.stlouisfed.org/docs/api/api_key.html>), que só alimenta
+o radar de fatores (M2 e juro real):
 
 ```toml
 FRED_API_KEY = "sua_chave"
@@ -37,7 +38,7 @@ Gera a tabela histórica sem abrir o app (mesmo código do painel):
 FRED_API_KEY=sua_chave python motor_oem.py --meses 48 --saida Historico_OEM.xlsx --grafico oem.html
 ```
 
-Opções: `--ativo BTC|ETH`, `--semanal` (só sextas-feiras). A tabela traz os coeficientes em vigor em cada dia (`Coef_*`).
+Opções: `--ativo BTC|ETH`, `--semanal` (só sextas-feiras), `--peso-onchain 0-100`. A tabela traz os dois componentes, o preço realizado, os coeficientes em vigor (`Coef_*`) e a exposição-alvo.
 
 ## Estrutura
 
@@ -45,9 +46,9 @@ Opções: `--ativo BTC|ETH`, `--semanal` (só sextas-feiras). A tabela traz os c
 |---|---|
 | `app_oem.py` | Login, barra lateral e carregamento; chama as telas |
 | `oem/config.py` | Parâmetros por ativo e defasagens de publicação |
-| `oem/dados.py` | Busca e alinhamento das fontes (Binance, FRED, Yahoo, Blockchain.com) |
+| `oem/dados.py` | Busca e alinhamento das fontes (Binance, Coin Metrics, DefiLlama, FRED, Yahoo) |
 | `oem/carregamento.py` | Cache do Streamlit em volta das fontes e do modelo |
-| `oem/modelo.py` | Valor justo com coeficientes estimados sem olhar o futuro, Z-Score |
+| `oem/modelo.py` | Componentes on-chain e de adoção estimados sem olhar o futuro, faixa de valor, Z-Score |
 | `oem/estrategia.py` | **Regra de decisão única** + simulação do backtest |
 | `oem/metricas.py` | Retorno TWR, Sharpe, Sortino, drawdown, correlações |
 | `oem/otimizador.py` | Otimização walk-forward (treino × teste) |
@@ -59,31 +60,42 @@ Opções: `--ativo BTC|ETH`, `--semanal` (só sextas-feiras). A tabela traz os c
 ## O modelo
 
 ```
-log(Preço / Liquidez) = c0 + c_adoção · log(anos desde a gênese) + c_juro · juro real (p.p.)
-Liquidez = M2 dos EUA × (100 / DXY)
+Adoção (âncora lenta):       log(Preço) = a + n · log(anos desde a gênese)
+On-chain (segue o mercado):  log(Preço) = a + b · log(Preço realizado) + c · log(anos desde a gênese)
+Valor justo OEM:             log(OEM)   = peso · log(on-chain) + (1 − peso) · log(adoção)
 ```
 
-- **Preço em unidades de liquidez.** O preço é dividido pelo M2 corrigido pela força do
-  dólar. Isso é a unidade de medida do modelo, não um coeficiente estimado.
-- **Adoção como lei de potência no tempo**, contada desde a gênese de cada ativo (BTC:
-  03/01/2009; ETH: 30/07/2015).
-- **Juro real com efeito exponencial.** +1 p.p. de juro real multiplica o valor justo por
-  `exp(c_juro)`. Não há polo: o modelo antigo usava `1/(juro + 0,5)`, que explodia perto
-  de −0,5% e ficava travado em 10× com juro real negativo (2020–21).
-- **Nenhum coeficiente é escolhido à mão.** Toda semana, `c0`, `c_adoção` e `c_juro` são
-  estimados só com as semanas anteriores, por regressão pela mediana (LAD), pouco sensível
-  a bolhas e crashes. A primeira estimativa exige 2 anos de dados. Os coeficientes ficam
-  dentro de limites razoáveis (`oem/config.py`): o juro real nunca pode *aumentar* o valor
-  justo, e +1 p.p. tira no máximo ~45% dele.
-- **Dificuldade de mineração desligada por padrão.** Ela acompanha o próprio preço
-  (mineradores ligam máquinas quando dá lucro) e cresce com a eficiência dos ASICs, o que
-  tornava o valor justo circular. Pode ser religada com `usa_dificuldade=True` em
-  `oem/config.py`; aí o modelo estima a elasticidade dela.
-- **Saíram** o ALPHA fixo (3,4), um número que não vinha de uma estimação sem olhar o
-  futuro; o ciclo de halving em cosseno, cuja fase era imposta (máximo no dia do halving,
-  enquanto os topos históricos vieram 12–18 meses depois); o prêmio de escassez linear
-  desde 2020; a curva logística de adoção com centro escolhido à mão (no ETH ela impunha
-  ~15% de alta por ano em 2026); e o multiplicador "M2 global" (×4,8), que não mudava nada.
+- **Preço realizado** é o custo médio on-chain: cada moeda vale o preço do dia em que se
+  moveu pela última vez. Vem da Coin Metrics (API gratuita): preço ÷ MVRV.
+- **Adoção** é uma lei de potência no tempo, contada desde a gênese (BTC: 03/01/2009;
+  ETH: 30/07/2015). A **faixa de valor** mostra os percentis 10% e 90% dos desvios
+  passados frente a ela.
+- **Peso** (barra lateral, padrão 50%): mais on-chain deixa o valor justo mais colado ao
+  preço; mais adoção deixa o desconto mais útil como sinal.
+- **Nenhum coeficiente é escolhido à mão.** Toda semana eles são estimados só com as
+  semanas anteriores, por regressão pela mediana (LAD), a partir de 2011 (BTC) ou 2016
+  (ETH). A primeira estimativa exige 2 anos de dados, então o valor justo do BTC começa
+  no fim de 2012.
+- **Histórico longo.** Antes de a Binance listar o par (2017), o preço diário vem da
+  Coin Metrics. A janela vai até 16 anos e o painel tem uma visão de todo o histórico.
+- **Macro e liquidez** (Nasdaq, DXY, M2, juro real, stablecoins) ficam no radar de
+  fatores, sem entrar na fórmula: nos testes, somados ao preço realizado, eles pioraram a
+  correlação fora da amostra.
+
+### O que os testes mostraram (semanal, fora da amostra)
+
+Correlação dos retornos com o preço do BTC, de 2013 a 2026, por peso do on-chain:
+
+| Peso on-chain | 1 semana | 3 meses | 1 ano | 4 anos | Desconto prevê 1 ano |
+|---|---|---|---|---|---|
+| 0% (só adoção) | 0,15 | 0,24 | 0,08 | 0,66 | +0,38 |
+| 50% (padrão) | 0,39 | 0,61 | 0,57 | 0,87 | +0,27 |
+| 100% (só on-chain) | 0,42 | 0,71 | 0,78 | 0,93 | +0,01 |
+
+O modelo anterior (macro + tempo) tinha correlação semanal de 0,17 de 2021 a 2026. No
+backtest diário de 08/2019 a 12/2026 em dólar, com a regra de exposição-alvo: Sharpe
+0,70 com o peso padrão, 0,75 só com adoção, 0,67 só com on-chain, 0,65 com o modelo
+anterior e 0,66 no DCA.
 
 ## Regra de compra e venda (exposição-alvo)
 
@@ -103,33 +115,15 @@ esse alvo aos poucos. Compra e venda são simétricas.
    mais devagar quando vem subindo. Ordens abaixo de R$ 30 não são enviadas.
 
 Ela substitui a regra antiga (até 90% do caixa por dia na compra e 10% do saldo na
-venda, com o momentum *acelerando* compras em queda). No backtest diário de 08/2019 a
-12/2026, com o valor justo atual, aportes de R$ 1.000/mês e taxa de 0,1%:
-
-| Regra | Retorno TWR | Drawdown máx. | Sharpe | Exposição média |
-|---|---|---|---|---|
-| DCA (compra e segura) | +565% | −78% | 0,73 | 100% |
-| Antiga (90%/10% por dia) | +33% | −49% | 0,30 | 39% |
-| Nova (padrões) | +395% | −41% | 0,82 | 47% |
-| Nova sem filtro de tendência | +117% | −39% | 0,51 | 35% |
-| Nova com agressividade 0 (só tendência) | +512% | −52% | 0,86 | 55% |
-
-Nesse período o desconto frente ao valor justo, sozinho, não melhorou o resultado:
-quem fez a diferença foi o filtro de tendência. Os parâmetros podem ser escolhidos no
-otimizador walk-forward, que inclui agressividade 0 e média 0 na grade.
+venda, com o momentum *acelerando* compras em queda), que no backtest de 08/2019 a
+12/2026 teve Sharpe 0,30 contra 0,82 da regra nova (com o valor justo da época).
 
 ## Correlação com o preço
 
-O painel mostra a correlação entre os retornos do preço e do valor justo em 1 semana,
-1 mês, 3 meses e 1 ano. Uma âncora de valor justo não deve acompanhar o preço semana a
-semana: a correlação semanal só chega perto de 1 se o valor justo copiar o preço, e aí
-o desconto deixa de dizer alguma coisa. Nasdaq e DXY juntos explicam ~6% da variação
-semanal do BTC (correlação ~0,24), o que é um teto prático para fatores macro.
-
-A opção **Incluir Nasdaq 100 no valor justo** deixa o valor justo mais colado ao preço
-(em 2021–2026, correlação semanal 0,17 → 0,28 e anual 0,68 → 0,82), mas o desconto
-passou a prever o retorno seguinte na direção errada e a estratégia piorou. Por isso
-ela vem desligada.
+O painel mostra a correlação dos retornos do preço com o valor justo e com cada
+componente em 1 semana, 1 mês, 3 meses, 1 ano, 2 anos e 4 anos. Correlação semanal perto
+de 1 só viria de um valor justo que copiasse o preço; aí o desconto deixaria de dizer
+alguma coisa. O peso do on-chain controla essa troca.
 
 ## Escolhas de metodologia
 

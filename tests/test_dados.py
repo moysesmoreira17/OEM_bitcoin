@@ -46,11 +46,12 @@ def test_combinar_usa_so_valores_ja_publicados(series):
     esperado = m2[m2.index <= dia - pd.Timedelta(days=49)].iloc[-1]
     assert base.at[dia, "M2"] == esperado
     assert base.index.isin(series["Preco"].index).all()
-    assert not base.isna().any().any()
+    # Obrigatórias sempre preenchidas; opcionais (como o M2 defasado) podem começar depois.
+    assert not base[["Preco", "PrecoCM", "MVRV", "BRL", "Realizado"]].isna().any().any()
 
 
 def _buscador(series, falhar=()):
-    def buscar(coluna, simbolo, inicio, chave):
+    def buscar(coluna, simbolo, inicio, chave, ativo_cm=None):
         if coluna in falhar:
             raise dados.ErroFonteDados(f"{coluna}: fora do ar")
         return series[coluna]
@@ -69,15 +70,38 @@ def test_falha_opcional_so_remove_a_coluna(series):
     assert "NDX" not in base
 
 
-def test_eth_nem_busca_dificuldade(series):
+def test_cada_ativo_pede_o_seu_codigo_na_coin_metrics(series):
     pedidas = []
 
-    def buscar(coluna, simbolo, inicio, chave):
-        pedidas.append(coluna)
+    def buscar(coluna, simbolo, inicio, chave, ativo_cm=None):
+        pedidas.append((coluna, ativo_cm))
         return series[coluna]
 
     dados.carregar_base(ETH, "2020-01-01", "x", buscar=buscar)
-    assert "Diff" not in pedidas
+    assert ("MVRV", "eth") in pedidas and ("PrecoCM", "eth") in pedidas
+
+
+def test_preco_antigo_vem_da_coin_metrics_e_realizado_e_preco_sobre_mvrv(series):
+    series = dict(series)
+    binance = series["Preco"].iloc[500:]  # a Binance só lista o par depois
+    series["Preco"] = binance
+    base = dados.combinar_fontes(series)
+    antes = base.index[base.index < binance.index[0]]
+    assert len(antes) > 0
+    pd.testing.assert_series_equal(base.loc[antes, "Preco"], series["PrecoCM"].reindex(antes), check_names=False)
+    depois = base.index[base.index >= binance.index[0]]
+    pd.testing.assert_series_equal(base.loc[depois, "Preco"], binance.reindex(depois), check_names=False)
+    dia = base.index[300]
+    ontem = dia - pd.Timedelta(days=1)  # o MVRV chega com 1 dia de atraso
+    assert base.at[dia, "Realizado"] == series["PrecoCM"][ontem] / series["MVRV"][ontem]
+
+
+def test_fonte_opcional_mais_curta_nao_corta_o_historico(series):
+    series = dict(series)
+    series["Stablecoins"] = series["Stablecoins"].iloc[800:]
+    base = dados.combinar_fontes(series)
+    assert base.index[0] < series["Stablecoins"].index[0]
+    assert base["Stablecoins"].isna().any()
 
 
 def test_erro_do_fred_nao_expoe_a_chave(monkeypatch):
@@ -99,7 +123,7 @@ def test_timeout_vira_erro_de_fonte(monkeypatch):
     monkeypatch.setattr(dados.requests, "get", estoura)
     monkeypatch.setattr(dados.time, "sleep", lambda s: None)
     with pytest.raises(dados.ErroFonteDados, match="tempo esgotado"):
-        dados.buscar_dificuldade("2024-01-01")
+        dados.buscar_coinmetrics("btc", "CapMVRVCur", "2024-01-01")
 
 
 def test_sem_chave_fred():
